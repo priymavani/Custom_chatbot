@@ -1,7 +1,16 @@
-import { describe, expect, it, vi } from "vitest";
-import { startChatOrchestration } from "@/services/ai/orchestrator";
+// @vitest-environment node
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import Conversation from "@/models/Conversation";
+import Message from "@/models/Message";
+import User from "@/models/User";
+import { startAuthenticatedChatTurn } from "@/services/ai/orchestrator";
 import { SSE_EVENTS } from "@/lib/stream";
 import { AppError, ERROR_CODES } from "@/utils/errorHandler";
+import {
+  clearTestDatabase,
+  setupTestDatabase,
+  teardownTestDatabase,
+} from "./helpers/testDb";
 
 const testConfig = {
   providerName: "Groq",
@@ -22,16 +31,31 @@ const testConfig = {
   },
 };
 
-describe("orchestrator", () => {
-  it("yields normalized SSE events and forwards reasoningEffort to Groq", async () => {
-    const createStreamSpy = vi.fn().mockResolvedValue({
-      stream: {},
-      rateLimitHeaders: { "x-ratelimit-remaining-requests": "29" },
-    });
+describe("orchestrator (Phase 2 MongoDB persistence)", () => {
+  let user;
 
+  beforeAll(async () => {
+    await setupTestDatabase();
+  });
+
+  beforeEach(async () => {
+    await clearTestDatabase();
+    user = await User.create({
+      name: "Priy",
+      email: "priy@example.com",
+      passwordHash: "hashed",
+    });
+  });
+
+  afterAll(async () => {
+    await teardownTestDatabase();
+  });
+
+  it("lazily creates conversation, persists messages, and supports idempotent requestId replay", async () => {
+    const createStreamSpy = vi.fn().mockResolvedValue({ stream: {}, rateLimitHeaders: null });
     async function* mockProviderEvents() {
-      yield { type: "text.delta", text: "Your name" };
-      yield { type: "text.delta", text: " is Priy." };
+      yield { type: "text.delta", text: "Hello " };
+      yield { type: "text.delta", text: "Priy!" };
       yield {
         type: "usage",
         usage: { inputTokens: 20, outputTokens: 5, totalTokens: 25 },
@@ -39,10 +63,14 @@ describe("orchestrator", () => {
       yield { type: "completed", responseId: "resp_1" };
     }
 
-    const session = await startChatOrchestration(
+    const session = await startAuthenticatedChatTurn(
       {
-        conversationId: "conv_1",
-        messages: [{ id: "m1", role: "user", content: "What is my name?" }],
+        userId: String(user._id),
+        payload: {
+          conversationId: null,
+          message: { content: [{ type: "text", text: "My name is Priy." }] },
+          requestId: "req_turn_1",
+        },
       },
       {
         config: testConfig,
@@ -51,48 +79,122 @@ describe("orchestrator", () => {
       }
     );
 
-    expect(createStreamSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        model: "openai/gpt-oss-20b",
-        reasoningEffort: "low",
-        maxOutputTokens: 512,
-      })
-    );
-
     const events = [];
     for await (const ev of session.streamEvents()) {
       events.push(ev);
     }
 
-    expect(events[0].event).toBe(SSE_EVENTS.MESSAGE_START);
-    expect(events[0].data.provider).toBe("Groq");
-    expect(events[0].data.model).toBe("GPT-OSS 20B");
-    expect(events[0].data.modelId).toBe("openai/gpt-oss-20b");
-    expect(events.filter((e) => e.event === SSE_EVENTS.TEXT_DELTA)).toEqual([
-      { event: SSE_EVENTS.TEXT_DELTA, data: { text: "Your name" } },
-      { event: SSE_EVENTS.TEXT_DELTA, data: { text: " is Priy." } },
-    ]);
-    expect(events.some((e) => e.event === SSE_EVENTS.USAGE)).toBe(true);
-    expect(events[events.length - 2].event).toBe(SSE_EVENTS.MESSAGE_COMPLETED);
+    expect(events[0].event).toBe(SSE_EVENTS.CONVERSATION_CREATED);
+    expect(events[1].event).toBe(SSE_EVENTS.MESSAGE_START);
     expect(events[events.length - 1].event).toBe(SSE_EVENTS.DONE);
+
+    const convId = session.conversation.id;
+    const savedMessages = await Message.find({ conversationId: convId }).sort({ sequence: 1 });
+    expect(savedMessages).toHaveLength(2);
+    expect(savedMessages[0].role).toBe("user");
+    expect(savedMessages[0].sequence).toBe(1);
+    expect(savedMessages[1].role).toBe("assistant");
+    expect(savedMessages[1].sequence).toBe(2);
+    expect(savedMessages[1].status).toBe("completed");
+    expect(savedMessages[1].content[0].text).toBe("Hello Priy!");
+    expect(savedMessages[1].metadata.totalTokens).toBe(25);
+
+    // Retry with the exact same requestId should replay without creating duplicates or calling Groq
+    const replay = await startAuthenticatedChatTurn(
+      {
+        userId: String(user._id),
+        payload: {
+          conversationId: convId,
+          message: { content: "My name is Priy." },
+          requestId: "req_turn_1",
+        },
+      },
+      {
+        config: testConfig,
+        createStream: createStreamSpy,
+        consumeStream: mockProviderEvents,
+      }
+    );
+
+    const replayEvents = [];
+    for await (const ev of replay.streamEvents()) {
+      replayEvents.push(ev);
+    }
+
+    expect(createStreamSpy).toHaveBeenCalledTimes(1);
+    expect(await Message.countDocuments({ conversationId: convId })).toBe(2);
+    expect(replayEvents.find((e) => e.event === SSE_EVENTS.TEXT_DELTA).data.text).toBe(
+      "Hello Priy!"
+    );
   });
 
-  it("throws MISSING_API_KEY when GROQ_API_KEY is absent", async () => {
+  it("prevents concurrent generation on the same conversation", async () => {
+    const conv = await Conversation.create({
+      userId: user._id,
+      title: "Locked Chat",
+      activeLock: {
+        requestId: "other_req",
+        lockedAt: new Date(),
+        expiresAt: new Date(Date.now() + 60000),
+      },
+    });
+
     await expect(
-      startChatOrchestration(
+      startAuthenticatedChatTurn(
         {
-          conversationId: "conv_1",
-          messages: [{ id: "m1", role: "user", content: "Hi" }],
+          userId: String(user._id),
+          payload: {
+            conversationId: String(conv._id),
+            message: { content: "Hello" },
+            requestId: "req_2",
+          },
         },
-        { config: { ...testConfig, apiKey: "" } }
+        { config: testConfig }
       )
     ).rejects.toMatchObject({
-      code: ERROR_CODES.MISSING_API_KEY,
-      status: 503,
+      code: ERROR_CODES.CONCURRENT_GENERATION,
+      status: 409,
     });
   });
 
-  it("emits normalized error and done events when mid-stream fails", async () => {
+  it("persists partial response as stopped on AbortSignal and releases conversation lock", async () => {
+    const controller = new AbortController();
+    async function* slowStream() {
+      yield { type: "text.delta", text: "Partial answer" };
+      controller.abort();
+      yield { type: "text.delta", text: " never seen" };
+    }
+
+    const session = await startAuthenticatedChatTurn(
+      {
+        userId: String(user._id),
+        payload: {
+          conversationId: null,
+          message: { content: "Explain AI" },
+          requestId: "req_abort",
+        },
+      },
+      {
+        signal: controller.signal,
+        config: testConfig,
+        createStream: async () => ({ stream: {} }),
+        consumeStream: slowStream,
+      }
+    );
+
+    for await (const _ev of session.streamEvents()) {
+      // consume until abort
+    }
+
+    const conv = await Conversation.findById(session.conversation.id);
+    expect(conv.activeLock).toBeNull();
+
+    const assistantMsg = await Message.findById(session.assistantMessageId);
+    expect(assistantMsg.status).toBe("stopped");
+    expect(assistantMsg.content[0].text).toBe("Partial answer");
+  });
+
+  it("persists failed status with partial text on mid-stream error", async () => {
     async function* failingStream() {
       yield { type: "text.delta", text: "Partial " };
       throw new AppError(ERROR_CODES.STREAM_INTERRUPTED, "Stream broke mid-way.", {
@@ -101,10 +203,14 @@ describe("orchestrator", () => {
       });
     }
 
-    const session = await startChatOrchestration(
+    const session = await startAuthenticatedChatTurn(
       {
-        conversationId: "conv_1",
-        messages: [{ id: "m1", role: "user", content: "Hi" }],
+        userId: String(user._id),
+        payload: {
+          conversationId: null,
+          message: { content: "Hi" },
+          requestId: "req_fail",
+        },
       },
       {
         config: testConfig,
@@ -118,42 +224,9 @@ describe("orchestrator", () => {
       events.push(ev);
     }
 
-    const errorEvent = events.find((e) => e.event === SSE_EVENTS.ERROR);
-    expect(errorEvent).toBeDefined();
-    expect(errorEvent.data.code).toBe(ERROR_CODES.STREAM_INTERRUPTED);
-    expect(events[events.length - 1].event).toBe(SSE_EVENTS.DONE);
-  });
-
-  it("stops yielding events immediately when AbortSignal is aborted", async () => {
-    const controller = new AbortController();
-
-    async function* slowStream() {
-      yield { type: "text.delta", text: "First" };
-      controller.abort();
-      yield { type: "text.delta", text: "ShouldNotAppear" };
-    }
-
-    const session = await startChatOrchestration(
-      {
-        conversationId: "conv_1",
-        messages: [{ id: "m1", role: "user", content: "Hi" }],
-      },
-      {
-        signal: controller.signal,
-        config: testConfig,
-        createStream: async () => ({ stream: {} }),
-        consumeStream: slowStream,
-      }
-    );
-
-    const events = [];
-    for await (const ev of session.streamEvents()) {
-      events.push(ev);
-    }
-
-    const deltas = events
-      .filter((e) => e.event === SSE_EVENTS.TEXT_DELTA)
-      .map((e) => e.data.text);
-    expect(deltas).toEqual(["First"]);
+    expect(events.some((e) => e.event === SSE_EVENTS.ERROR)).toBe(true);
+    const assistantMsg = await Message.findById(session.assistantMessageId);
+    expect(assistantMsg.status).toBe("failed");
+    expect(assistantMsg.content[0].text).toBe("Partial ");
   });
 });

@@ -104,4 +104,24 @@ describe("contextBuilder", () => {
       expect(err.code).toBe(ERROR_CODES.CONTEXT_BUDGET_EXCEEDED);
     }
   });
+
+  it("excludes failed/streaming messages while retaining non-empty stopped partial turns", () => {
+    const result = buildContext({
+      messages: [
+        { id: "m1", role: "user", status: "completed", content: "Explain JavaScript" },
+        { id: "m2", role: "assistant", status: "failed", content: "Corrupted fail" },
+        { id: "m3", role: "assistant", status: "stopped", content: "JS is a dynamic language." },
+        { id: "m4", role: "assistant", status: "streaming", content: "In-flight" },
+        { id: "m5", role: "user", status: "completed", content: "Continue" },
+      ],
+      config: baseConfig,
+      systemPrompt: "System",
+    });
+
+    expect(result.input).toEqual([
+      { role: "user", content: "Explain JavaScript" },
+      { role: "assistant", content: "JS is a dynamic language." },
+      { role: "user", content: "Continue" },
+    ]);
+  });
 });
