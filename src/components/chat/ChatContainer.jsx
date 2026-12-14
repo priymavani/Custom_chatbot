@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AuthModal } from "@/components/auth/AuthModal";
 import { ChatHeader } from "@/components/chat/ChatHeader";
 import { ChatInput } from "@/components/chat/ChatInput";
 import { ChatMessages } from "@/components/chat/ChatMessages";
@@ -10,14 +11,33 @@ import { Sidebar } from "@/components/sidebar/Sidebar";
 import { useChat } from "@/hooks/useChat";
 import { useChatStore } from "@/store/chatStore";
 
-export function ChatContainer({ providerName = "Groq", modelId = "openai/gpt-oss-20b", modelName = "GPT-OSS 20B" }) {
+export function ChatContainer({
+  initialUser = null,
+  guestEnabled = true,
+  guestMaxRequests = 2,
+  providerName = "Groq",
+  modelId = "openai/gpt-oss-20b",
+  modelName = "GPT-OSS 20B",
+}) {
   const {
+    authStatus,
+    user,
+    guestUsage,
+    authModal,
     conversations,
+    archivedConversations,
+    conversationsPagination,
     activeConversation,
     activeConversationId,
+    activeMessages,
     draftInput,
+    isLoadingConversations,
+    isLoadingMessages,
     isStreaming,
     isLoading,
+    openAuthModal,
+    closeAuthModal,
+    setAuthModalMode,
     setDraftInput,
     sendMessage,
     stopGeneration,
@@ -26,58 +46,110 @@ export function ChatContainer({ providerName = "Groq", modelId = "openai/gpt-oss
     retryLastRequest,
     switchConversation,
     startNewChat,
+    loadConversations,
+    migrateGuestConversation,
+    completeAuthWithoutMigration,
+    renameConversation,
+    togglePinConversation,
+    toggleArchiveConversation,
     deleteConversation,
-  } = useChat();
+    loadArchivedConversations,
+    searchConversations,
+    updateProfile,
+    updateSettings,
+    logout,
+  } = useChat(initialUser, { guestMaxRequests });
 
   const sidebarOpen = useChatStore((s) => s.sidebarOpen);
   const setSidebarOpen = useChatStore((s) => s.setSidebarOpen);
   const toggleSidebar = useChatStore((s) => s.toggleSidebar);
-  const hydrated = useChatStore((s) => s.hydrated);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  // Close sidebar by default on narrow viewports so mobile opens cleanly on the chat view
   useEffect(() => {
     if (typeof window !== "undefined" && window.innerWidth < 768) {
       setSidebarOpen(false);
     }
   }, [setSidebarOpen]);
 
-  const messages = hydrated ? activeConversation?.messages || [] : [];
-  const hasMessages = messages.length > 0;
+  const currentUser = user || initialUser;
+  const isAuthenticated = authStatus === "authenticated" && Boolean(currentUser);
+  const hasMessages = activeMessages.length > 0 || isLoadingMessages;
   const isBusy = isStreaming || isLoading;
+  const guestLimitReached =
+    !isAuthenticated &&
+    (!guestEnabled ||
+      guestUsage.requiresAuthentication ||
+      guestUsage.remainingRequests <= 0);
+  const hasGuestConversation =
+    !isAuthenticated && activeMessages.length > 0;
+
   const headerTitle =
-    hydrated && activeConversation?.title && activeConversation.title !== "New Chat"
+    activeConversation?.title && activeConversation.title !== "New Chat"
       ? activeConversation.title
       : "NovaChat";
+
+  const handleEmptyPromptSelect = (promptText) => {
+    if (guestLimitReached) {
+      openAuthModal("login", "GUEST_LIMIT_REACHED");
+      return;
+    }
+    sendMessage(promptText);
+  };
 
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-background text-foreground">
       <Sidebar
-        conversations={hydrated ? conversations : []}
-        activeConversationId={hydrated ? activeConversationId : null}
+        authStatus={authStatus}
+        user={currentUser}
+        guestUsage={guestUsage}
+        conversations={conversations}
+        archivedConversations={archivedConversations}
+        pagination={conversationsPagination}
+        activeConversationId={activeConversationId}
+        isLoadingConversations={isLoadingConversations}
         isOpen={sidebarOpen}
         onCloseMobile={() => setSidebarOpen(false)}
         onToggleDesktop={toggleSidebar}
         onNewChat={startNewChat}
         onSelectConversation={switchConversation}
+        onRenameConversation={renameConversation}
+        onTogglePinConversation={togglePinConversation}
+        onArchiveConversation={toggleArchiveConversation}
         onDeleteConversation={deleteConversation}
+        onLoadMore={() =>
+          loadConversations({
+            page: (conversationsPagination?.page || 1) + 1,
+            append: true,
+          })
+        }
+        onLoadArchived={loadArchivedConversations}
+        onSearchConversations={searchConversations}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenAuthModal={(mode) => openAuthModal(mode)}
+        onLogout={logout}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <ChatHeader
           title={headerTitle}
+          authStatus={authStatus}
+          guestUsage={guestUsage}
           providerName={providerName}
           modelName={modelName}
           sidebarOpen={sidebarOpen}
           onToggleSidebar={toggleSidebar}
+          onSelectTheme={(theme) => updateSettings({ theme })}
+          onOpenAuthModal={(mode) => openAuthModal(mode)}
         />
 
         <main className="flex min-h-0 flex-1 flex-col">
           {!hasMessages ? (
             <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-8 sm:px-6">
-              <EmptyState onSelectPrompt={sendMessage} disabled={isBusy} />
+              <EmptyState
+                onSelectPrompt={handleEmptyPromptSelect}
+                disabled={isBusy}
+              />
               <ChatInput
                 value={draftInput}
                 onChange={setDraftInput}
@@ -85,13 +157,16 @@ export function ChatContainer({ providerName = "Groq", modelId = "openai/gpt-oss
                 onStop={stopGeneration}
                 isStreaming={isStreaming}
                 isLoading={isLoading}
+                guestLimitReached={guestLimitReached}
+                onRequireAuth={() => openAuthModal("login", "GUEST_LIMIT_REACHED")}
                 centered
               />
             </div>
           ) : (
             <>
               <ChatMessages
-                messages={messages}
+                messages={activeMessages}
+                isLoadingMessages={isLoadingMessages}
                 isBusy={isBusy}
                 onEditAndResubmit={editAndResubmit}
                 onRegenerate={regenerateResponse}
@@ -107,6 +182,8 @@ export function ChatContainer({ providerName = "Groq", modelId = "openai/gpt-oss
                   onStop={stopGeneration}
                   isStreaming={isStreaming}
                   isLoading={isLoading}
+                  guestLimitReached={guestLimitReached}
+                  onRequireAuth={() => openAuthModal("login", "GUEST_LIMIT_REACHED")}
                 />
               </div>
             </>
@@ -114,12 +191,30 @@ export function ChatContainer({ providerName = "Groq", modelId = "openai/gpt-oss
         </main>
       </div>
 
-      <SettingsDialog
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        providerName={providerName}
-        modelId={modelId}
-        modelName={modelName}
+      {isAuthenticated && (
+        <SettingsDialog
+          open={settingsOpen}
+          onOpenChange={setSettingsOpen}
+          user={currentUser}
+          providerName={providerName}
+          modelId={modelId}
+          modelName={modelName}
+          onUpdateProfile={updateProfile}
+          onUpdateSettings={updateSettings}
+        />
+      )}
+
+      <AuthModal
+        open={authModal.isOpen}
+        mode={authModal.mode}
+        reason={authModal.reason}
+        hasGuestConversation={hasGuestConversation}
+        onOpenChange={(open) => {
+          if (!open) closeAuthModal();
+        }}
+        onSwitchMode={(nextMode) => setAuthModalMode(nextMode)}
+        onMigrateGuestConversation={migrateGuestConversation}
+        onCompleteAuthWithoutMigration={completeAuthWithoutMigration}
       />
     </div>
   );

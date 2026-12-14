@@ -1,7 +1,8 @@
 "use client";
 
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+
+export const DRAFT_CONVERSATION_KEY = "__draft__";
 
 export function createId(prefix = "id") {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -24,6 +25,7 @@ export function getMessageText(message) {
 
 export function createMessage({
   id = createId("msg"),
+  clientKey = id,
   conversationId,
   role,
   text = "",
@@ -32,6 +34,7 @@ export function createMessage({
 }) {
   return {
     id,
+    clientKey,
     conversationId,
     role,
     content: [
@@ -43,6 +46,7 @@ export function createMessage({
     status,
     createdAt: new Date().toISOString(),
     metadata: {
+      provider: null,
       model,
       usage: null,
       toolsUsed: [],
@@ -50,277 +54,480 @@ export function createMessage({
   };
 }
 
-export function deriveConversationTitle(text) {
-  const cleaned = String(text || "").replace(/\s+/g, " ").trim();
-  if (!cleaned) return "New Chat";
-  return cleaned.length > 44 ? `${cleaned.slice(0, 44)}...` : cleaned;
+function sortConversations(conversations) {
+  return [...conversations].sort((a, b) => {
+    if (Boolean(a.isPinned) !== Boolean(b.isPinned)) {
+      return a.isPinned ? -1 : 1;
+    }
+    const timeA = new Date(a.lastMessageAt || a.updatedAt || 0).getTime();
+    const timeB = new Date(b.lastMessageAt || b.updatedAt || 0).getTime();
+    return timeB - timeA;
+  });
 }
 
-function createConversationRecord() {
-  const now = new Date().toISOString();
+const initialPagination = {
+  page: 1,
+  limit: 30,
+  total: 0,
+  totalPages: 1,
+  hasMore: false,
+};
+
+export function createInitialGuestUsage(maxRequests = 2) {
   return {
-    id: createId("conv"),
-    title: "New Chat",
-    messages: [],
-    createdAt: now,
-    updatedAt: now,
+    requestsUsed: 0,
+    completedResponses: 0,
+    maxRequests,
+    remainingRequests: maxRequests,
+    requiresAuthentication: false,
   };
 }
 
-const noopStorage = {
-  getItem: () => null,
-  setItem: () => {},
-  removeItem: () => {},
-};
+export const useChatStore = create((set) => ({
+  authStatus: "loading",
+  user: null,
+  guestUsage: createInitialGuestUsage(2),
+  authModal: {
+    isOpen: false,
+    mode: "login",
+    reason: null,
+  },
+  conversations: [],
+  archivedConversations: [],
+  conversationsPagination: initialPagination,
+  messagesByConversation: {},
+  activeConversationId: null,
+  draftInput: "",
+  isLoadingConversations: false,
+  isLoadingMessages: false,
+  isStreaming: false,
+  isLoading: false,
+  streamingMessageId: null,
+  error: null,
+  sidebarOpen: true,
+  theme: "system",
 
-const sessionStorageAdapter = createJSONStorage(() =>
-  typeof window !== "undefined" ? window.sessionStorage : noopStorage
-);
+  initAuthState: ({ user = null, guestMaxRequests = 2 } = {}) =>
+    set((state) => ({
+      authStatus: user ? "authenticated" : "guest",
+      user,
+      guestUsage: user
+        ? createInitialGuestUsage(guestMaxRequests)
+        : {
+            ...state.guestUsage,
+            maxRequests: guestMaxRequests,
+            remainingRequests: Math.max(
+              0,
+              guestMaxRequests - (state.guestUsage?.requestsUsed || 0)
+            ),
+          },
+      theme: user?.preferences?.theme || state.theme,
+    })),
 
-const initialConversation = createConversationRecord();
+  setUser: (user) =>
+    set((state) => ({
+      authStatus: user ? "authenticated" : "guest",
+      user,
+      theme: user?.preferences?.theme || state.theme,
+    })),
 
-export const useChatStore = create(
-  persist(
-    (set, get) => ({
-      conversations: [initialConversation],
-      activeConversationId: initialConversation.id,
+  setGuestUsage: (usage) =>
+    set((state) => {
+      const maxRequests = usage?.maxRequests ?? state.guestUsage.maxRequests;
+      const requestsUsed = usage?.requestsUsed ?? state.guestUsage.requestsUsed;
+      const completedResponses =
+        usage?.completedResponses ?? state.guestUsage.completedResponses;
+      const remainingRequests =
+        usage?.remainingRequests ?? Math.max(0, maxRequests - requestsUsed);
+      const requiresAuthentication =
+        usage?.requiresAuthentication ?? remainingRequests <= 0;
+
+      return {
+        guestUsage: {
+          requestsUsed,
+          completedResponses,
+          maxRequests,
+          remainingRequests,
+          requiresAuthentication,
+        },
+      };
+    }),
+
+  setGuestConversation: (conversation, messages = []) =>
+    set((state) => {
+      if (!conversation) {
+        const nextMessages = { ...state.messagesByConversation };
+        delete nextMessages[DRAFT_CONVERSATION_KEY];
+        return {
+          conversations: state.authStatus === "guest" ? [] : state.conversations,
+          activeConversationId:
+            state.authStatus === "guest" ? null : state.activeConversationId,
+          messagesByConversation: nextMessages,
+        };
+      }
+
+      return {
+        conversations: [conversation],
+        activeConversationId: conversation.id,
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversation.id]: {
+            items: messages,
+            pagination: {
+              page: 1,
+              limit: 50,
+              total: messages.length,
+              totalPages: 1,
+              hasMore: false,
+            },
+          },
+        },
+      };
+    }),
+
+  clearGuestState: () =>
+    set((state) => {
+      const nextMessages = { ...state.messagesByConversation };
+      delete nextMessages[DRAFT_CONVERSATION_KEY];
+      for (const conv of state.conversations) {
+        if (conv.ownerType === "guest") {
+          delete nextMessages[conv.id];
+        }
+      }
+      return {
+        conversations: state.conversations.filter((c) => c.ownerType !== "guest"),
+        messagesByConversation: nextMessages,
+        activeConversationId: null,
+        guestUsage: createInitialGuestUsage(state.guestUsage.maxRequests),
+      };
+    }),
+
+  openAuthModal: (mode = "login", reason = null) =>
+    set({
+      authModal: {
+        isOpen: true,
+        mode,
+        reason,
+      },
+    }),
+
+  closeAuthModal: () =>
+    set((state) => ({
+      authModal: {
+        ...state.authModal,
+        isOpen: false,
+      },
+    })),
+
+  setAuthModalMode: (mode) =>
+    set((state) => ({
+      authModal: {
+        ...state.authModal,
+        mode,
+      },
+    })),
+
+  setTheme: (theme) => set({ theme }),
+
+  setDraftInput: (draftInput) => set({ draftInput }),
+
+  setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+
+  toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
+
+  setError: (error) => set({ error }),
+
+  clearError: () => set({ error: null }),
+
+  setLoadingConversations: (isLoadingConversations) => set({ isLoadingConversations }),
+
+  setLoadingMessages: (isLoadingMessages) => set({ isLoadingMessages }),
+
+  setStreamingState: ({ isStreaming, isLoading, streamingMessageId = null }) =>
+    set({
+      isStreaming: Boolean(isStreaming),
+      isLoading: Boolean(isLoading),
+      streamingMessageId,
+    }),
+
+  setConversations: (conversations, pagination = initialPagination, { append = false } = {}) =>
+    set((state) => {
+      const merged = append
+        ? [
+            ...state.conversations,
+            ...conversations.filter(
+              (c) => !state.conversations.some((existing) => existing.id === c.id)
+            ),
+          ]
+        : conversations;
+      return {
+        conversations: sortConversations(merged),
+        conversationsPagination: pagination,
+      };
+    }),
+
+  setArchivedConversations: (archivedConversations) => set({ archivedConversations }),
+
+  upsertConversation: (conversation) =>
+    set((state) => {
+      if (conversation.isArchived) {
+        return {
+          conversations: state.conversations.filter((c) => c.id !== conversation.id),
+          archivedConversations: sortConversations([
+            conversation,
+            ...state.archivedConversations.filter((c) => c.id !== conversation.id),
+          ]),
+          activeConversationId:
+            state.activeConversationId === conversation.id
+              ? null
+              : state.activeConversationId,
+        };
+      }
+
+      const nextConversations = sortConversations([
+        conversation,
+        ...state.conversations.filter((c) => c.id !== conversation.id),
+      ]);
+
+      return {
+        conversations: nextConversations,
+        archivedConversations: state.archivedConversations.filter(
+          (c) => c.id !== conversation.id
+        ),
+      };
+    }),
+
+  removeConversationFromState: (conversationId) =>
+    set((state) => {
+      const nextMessages = { ...state.messagesByConversation };
+      delete nextMessages[conversationId];
+      return {
+        conversations: state.conversations.filter((c) => c.id !== conversationId),
+        archivedConversations: state.archivedConversations.filter(
+          (c) => c.id !== conversationId
+        ),
+        messagesByConversation: nextMessages,
+        activeConversationId:
+          state.activeConversationId === conversationId
+            ? null
+            : state.activeConversationId,
+        error: null,
+      };
+    }),
+
+  setActiveConversationId: (activeConversationId) =>
+    set({
+      activeConversationId,
+      error: null,
+    }),
+
+  setMessagesForConversation: (conversationId, messages, pagination = null) =>
+    set((state) => ({
+      messagesByConversation: {
+        ...state.messagesByConversation,
+        [conversationId]: {
+          items: messages,
+          pagination: pagination || {
+            page: 1,
+            limit: 50,
+            total: messages.length,
+            totalPages: 1,
+            hasMore: false,
+          },
+        },
+      },
+    })),
+
+  promoteDraftConversation: (conversation) =>
+    set((state) => {
+      const draftBucket = state.messagesByConversation[DRAFT_CONVERSATION_KEY];
+      const nextMessages = { ...state.messagesByConversation };
+      if (draftBucket) {
+        nextMessages[conversation.id] = {
+          ...draftBucket,
+          items: draftBucket.items.map((msg) => ({
+            ...msg,
+            conversationId: conversation.id,
+          })),
+        };
+        delete nextMessages[DRAFT_CONVERSATION_KEY];
+      }
+
+      return {
+        conversations: sortConversations([
+          conversation,
+          ...state.conversations.filter((c) => c.id !== conversation.id),
+        ]),
+        messagesByConversation: nextMessages,
+        activeConversationId: conversation.id,
+      };
+    }),
+
+  addMessage: (conversationKey, message) =>
+    set((state) => {
+      const existing = state.messagesByConversation[conversationKey] || {
+        items: [],
+        pagination: null,
+      };
+      if (existing.items.some((m) => m.id === message.id)) {
+        return state;
+      }
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationKey]: {
+            ...existing,
+            items: [...existing.items, message],
+          },
+        },
+      };
+    }),
+
+  reconcileMessageIds: (
+    conversationId,
+    { tempUserId, realUserId, tempAssistantId, realAssistantId }
+  ) =>
+    set((state) => {
+      const bucket = state.messagesByConversation[conversationId];
+      if (!bucket) return state;
+
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationId]: {
+            ...bucket,
+            items: bucket.items.map((msg) => {
+              if (tempUserId && realUserId && msg.id === tempUserId) {
+                return { ...msg, id: realUserId, clientKey: msg.clientKey || tempUserId };
+              }
+              if (tempAssistantId && realAssistantId && msg.id === tempAssistantId) {
+                return {
+                  ...msg,
+                  id: realAssistantId,
+                  clientKey: msg.clientKey || tempAssistantId,
+                };
+              }
+              return msg;
+            }),
+          },
+        },
+        streamingMessageId:
+          state.streamingMessageId === tempAssistantId && realAssistantId
+            ? realAssistantId
+            : state.streamingMessageId,
+      };
+    }),
+
+  appendDeltaToMessage: (conversationKey, messageId, deltaText) =>
+    set((state) => {
+      const bucket = state.messagesByConversation[conversationKey];
+      if (!bucket) return state;
+
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationKey]: {
+            ...bucket,
+            items: bucket.items.map((msg) => {
+              if (msg.id !== messageId) return msg;
+              const existingText = getMessageText(msg);
+              const otherBlocks = Array.isArray(msg.content)
+                ? msg.content.filter((block) => block.type !== "text")
+                : [];
+              return {
+                ...msg,
+                content: [{ type: "text", text: existingText + deltaText }, ...otherBlocks],
+              };
+            }),
+          },
+        },
+      };
+    }),
+
+  updateMessage: (conversationKey, messageId, updater) =>
+    set((state) => {
+      const bucket = state.messagesByConversation[conversationKey];
+      if (!bucket) return state;
+
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationKey]: {
+            ...bucket,
+            items: bucket.items.map((msg) => (msg.id === messageId ? updater(msg) : msg)),
+          },
+        },
+      };
+    }),
+
+  replaceUserMessageAndTruncate: (conversationId, messageId, newText) =>
+    set((state) => {
+      const bucket = state.messagesByConversation[conversationId];
+      if (!bucket) return state;
+      const idx = bucket.items.findIndex((m) => m.id === messageId);
+      if (idx === -1) return state;
+
+      const updatedTarget = {
+        ...bucket.items[idx],
+        content: [{ type: "text", text: newText }],
+        status: "completed",
+      };
+
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationId]: {
+            ...bucket,
+            items: [...bucket.items.slice(0, idx), updatedTarget],
+          },
+        },
+      };
+    }),
+
+  removeMessagesFrom: (conversationKey, messageId) =>
+    set((state) => {
+      const bucket = state.messagesByConversation[conversationKey];
+      if (!bucket) return state;
+      const idx = bucket.items.findIndex((m) => m.id === messageId);
+      if (idx === -1) return state;
+
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationKey]: {
+            ...bucket,
+            items: bucket.items.slice(0, idx),
+          },
+        },
+      };
+    }),
+
+  resetAllUserState: ({ guestMaxRequests = 2 } = {}) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.sessionStorage.removeItem("ai-chatbot-session-v1");
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    set({
+      authStatus: "guest",
+      user: null,
+      guestUsage: createInitialGuestUsage(guestMaxRequests),
+      authModal: { isOpen: false, mode: "login", reason: null },
+      conversations: [],
+      archivedConversations: [],
+      conversationsPagination: initialPagination,
+      messagesByConversation: {},
+      activeConversationId: null,
       draftInput: "",
+      isLoadingConversations: false,
+      isLoadingMessages: false,
       isStreaming: false,
       isLoading: false,
       streamingMessageId: null,
       error: null,
-      sidebarOpen: true,
       theme: "system",
-      hydrated: false,
-
-      setHydrated: (hydrated) => set({ hydrated }),
-
-      setDraftInput: (draftInput) => set({ draftInput }),
-
-      setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
-
-      toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
-
-      setTheme: (theme) => set({ theme }),
-
-      setError: (error) => set({ error }),
-
-      clearError: () => set({ error: null }),
-
-      setStreamingState: ({ isStreaming, isLoading, streamingMessageId = null }) =>
-        set({
-          isStreaming: Boolean(isStreaming),
-          isLoading: Boolean(isLoading),
-          streamingMessageId,
-        }),
-
-      createConversation: () => {
-        const state = get();
-        const active = state.conversations.find((c) => c.id === state.activeConversationId);
-
-        // Reuse an empty active conversation instead of stacking blank chats
-        if (active && active.messages.length === 0) {
-          set({ error: null, draftInput: "" });
-          return active.id;
-        }
-
-        const existingEmpty = state.conversations.find((c) => c.messages.length === 0);
-        if (existingEmpty) {
-          set({
-            activeConversationId: existingEmpty.id,
-            error: null,
-            draftInput: "",
-          });
-          return existingEmpty.id;
-        }
-
-        const nextConv = createConversationRecord();
-        set((prev) => ({
-          conversations: [nextConv, ...prev.conversations],
-          activeConversationId: nextConv.id,
-          error: null,
-          draftInput: "",
-        }));
-        return nextConv.id;
-      },
-
-      selectConversation: (conversationId) =>
-        set((state) => {
-          const exists = state.conversations.some((c) => c.id === conversationId);
-          if (!exists) return state;
-          return {
-            activeConversationId: conversationId,
-            error: null,
-          };
-        }),
-
-      deleteConversation: (conversationId) =>
-        set((state) => {
-          const remaining = state.conversations.filter((c) => c.id !== conversationId);
-          if (remaining.length === 0) {
-            const fresh = createConversationRecord();
-            return {
-              conversations: [fresh],
-              activeConversationId: fresh.id,
-              error: null,
-            };
-          }
-          const nextActiveId =
-            state.activeConversationId === conversationId
-              ? remaining[0].id
-              : state.activeConversationId;
-          return {
-            conversations: remaining,
-            activeConversationId: nextActiveId,
-            error: null,
-          };
-        }),
-
-      clearConversations: () => {
-        const fresh = createConversationRecord();
-        set({
-          conversations: [fresh],
-          activeConversationId: fresh.id,
-          draftInput: "",
-          isStreaming: false,
-          isLoading: false,
-          streamingMessageId: null,
-          error: null,
-        });
-        return fresh.id;
-      },
-
-      addMessage: (conversationId, message) =>
-        set((state) => ({
-          conversations: state.conversations.map((conv) => {
-            if (conv.id !== conversationId) return conv;
-            const isFirstUserMessage =
-              conv.messages.length === 0 && message.role === "user";
-            const nextTitle = isFirstUserMessage
-              ? deriveConversationTitle(getMessageText(message))
-              : conv.title;
-            return {
-              ...conv,
-              title: nextTitle,
-              messages: [...conv.messages, message],
-              updatedAt: new Date().toISOString(),
-            };
-          }),
-        })),
-
-      appendDeltaToMessage: (conversationId, messageId, deltaText) =>
-        set((state) => ({
-          conversations: state.conversations.map((conv) => {
-            if (conv.id !== conversationId) return conv;
-            return {
-              ...conv,
-              messages: conv.messages.map((msg) => {
-                if (msg.id !== messageId) return msg;
-                const existingText = getMessageText(msg);
-                const otherBlocks = Array.isArray(msg.content)
-                  ? msg.content.filter((block) => block.type !== "text")
-                  : [];
-                return {
-                  ...msg,
-                  content: [
-                    {
-                      type: "text",
-                      text: existingText + deltaText,
-                    },
-                    ...otherBlocks,
-                  ],
-                };
-              }),
-              updatedAt: new Date().toISOString(),
-            };
-          }),
-        })),
-
-      updateMessage: (conversationId, messageId, updater) =>
-        set((state) => ({
-          conversations: state.conversations.map((conv) => {
-            if (conv.id !== conversationId) return conv;
-            return {
-              ...conv,
-              messages: conv.messages.map((msg) =>
-                msg.id === messageId ? updater(msg) : msg
-              ),
-              updatedAt: new Date().toISOString(),
-            };
-          }),
-        })),
-
-      replaceUserMessageAndTruncate: (conversationId, messageId, newText) =>
-        set((state) => ({
-          conversations: state.conversations.map((conv) => {
-            if (conv.id !== conversationId) return conv;
-            const idx = conv.messages.findIndex((m) => m.id === messageId);
-            if (idx === -1) return conv;
-            const target = conv.messages[idx];
-            const updatedTarget = {
-              ...target,
-              content: [{ type: "text", text: newText }],
-              status: "completed",
-            };
-            const truncated = [...conv.messages.slice(0, idx), updatedTarget];
-            return {
-              ...conv,
-              title: idx === 0 ? deriveConversationTitle(newText) : conv.title,
-              messages: truncated,
-              updatedAt: new Date().toISOString(),
-            };
-          }),
-        })),
-
-      removeMessagesFrom: (conversationId, messageId) =>
-        set((state) => ({
-          conversations: state.conversations.map((conv) => {
-            if (conv.id !== conversationId) return conv;
-            const idx = conv.messages.findIndex((m) => m.id === messageId);
-            if (idx === -1) return conv;
-            return {
-              ...conv,
-              messages: conv.messages.slice(0, idx),
-              updatedAt: new Date().toISOString(),
-            };
-          }),
-        })),
-    }),
-    {
-      name: "ai-chatbot-session-v1",
-      storage: sessionStorageAdapter,
-      partialize: (state) => ({
-        conversations: state.conversations,
-        activeConversationId: state.activeConversationId,
-        theme: state.theme,
-      }),
-      onRehydrateStorage: () => (state) => {
-        if (!state) return;
-        // Clean up any in-flight message status after a browser tab refresh
-        const sanitizedConversations = (state.conversations || []).map((conv) => ({
-          ...conv,
-          messages: (conv.messages || []).map((msg) =>
-            msg.status === "streaming" ? { ...msg, status: "stopped" } : msg
-          ),
-        }));
-        if (sanitizedConversations.length === 0) {
-          const fresh = createConversationRecord();
-          state.conversations = [fresh];
-          state.activeConversationId = fresh.id;
-        } else {
-          state.conversations = sanitizedConversations;
-          if (
-            !sanitizedConversations.some((c) => c.id === state.activeConversationId)
-          ) {
-            state.activeConversationId = sanitizedConversations[0].id;
-          }
-        }
-        state.isStreaming = false;
-        state.isLoading = false;
-        state.streamingMessageId = null;
-        state.error = null;
-        state.hydrated = true;
-      },
-    }
-  )
-);
+    });
+  },
+}));

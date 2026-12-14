@@ -16,10 +16,17 @@ function AssistantMessageComponent({
   onRetry,
 }) {
   const text = getMessageText(message);
-  const isStreaming = message.status === "streaming";
-  const isError = message.status === "error";
+  const isStreaming = message.status === "streaming" || message.status === "pending";
+  const isError = message.status === "failed" || message.status === "error";
   const isStopped = message.status === "stopped";
-  const errorInfo = message.metadata?.error;
+  const errorInfo =
+    message.metadata?.error ||
+    (isError
+      ? {
+          message: "Response generation did not complete.",
+          retryable: true,
+        }
+      : null);
 
   return (
     <div className="group flex items-start gap-3 sm:gap-4">

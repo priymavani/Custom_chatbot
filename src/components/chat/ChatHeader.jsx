@@ -7,10 +7,14 @@ import { useChatStore } from "@/store/chatStore";
 
 export function ChatHeader({
   title,
+  authStatus = "guest",
+  guestUsage = null,
   providerName = "Groq",
   modelName = "GPT-OSS 20B",
   sidebarOpen,
   onToggleSidebar,
+  onSelectTheme,
+  onOpenAuthModal,
 }) {
   const theme = useChatStore((s) => s.theme);
   const setTheme = useChatStore((s) => s.setTheme);
@@ -26,7 +30,9 @@ export function ChatHeader({
   }, [theme]);
 
   const handleToggleTheme = () => {
-    setTheme(resolvedDark ? "light" : "dark");
+    const nextTheme = resolvedDark ? "light" : "dark";
+    setTheme(nextTheme);
+    onSelectTheme?.(nextTheme);
   };
 
   return (
@@ -54,10 +60,32 @@ export function ChatHeader({
         </div>
       </div>
 
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1.5">
+        {authStatus === "guest" && guestUsage && (
+          <button
+            type="button"
+            onClick={() => onOpenAuthModal?.("login")}
+            className="hidden rounded border border-border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:inline-block"
+          >
+            Guest · {guestUsage.remainingRequests}/{guestUsage.maxRequests} free
+          </button>
+        )}
+
         <span className="rounded border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-medium text-muted-foreground sm:hidden">
           {modelName}
         </span>
+
+        {authStatus === "guest" && onOpenAuthModal && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => onOpenAuthModal("login")}
+            className="h-7 px-2.5 text-xs md:hidden"
+          >
+            Log in
+          </Button>
+        )}
 
         <Button
           type="button"

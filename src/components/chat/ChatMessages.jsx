@@ -8,6 +8,7 @@ import { getMessageText } from "@/store/chatStore";
 
 export function ChatMessages({
   messages,
+  isLoadingMessages = false,
   isBusy,
   onEditAndResubmit,
   onRegenerate,
@@ -28,23 +29,30 @@ export function ChatMessages({
         className="h-full overflow-y-auto px-4 py-6 sm:px-6"
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 pb-4">
-          {messages.map((message) =>
-            message.role === "user" ? (
-              <UserMessage
-                key={message.id}
-                message={message}
-                isBusy={isBusy}
-                onEditAndResubmit={onEditAndResubmit}
-              />
-            ) : (
-              <AssistantMessage
-                key={message.id}
-                message={message}
-                isBusy={isBusy}
-                onRegenerate={onRegenerate}
-                onStop={onStop}
-                onRetry={onRetry}
-              />
+          {isLoadingMessages && messages.length === 0 ? (
+            <div className="space-y-4 py-4" aria-label="Loading messages">
+              <div className="ml-auto h-10 w-2/5 animate-pulse rounded-2xl bg-muted" />
+              <div className="h-16 w-3/4 animate-pulse rounded-lg bg-muted" />
+            </div>
+          ) : (
+            messages.map((message) =>
+              message.role === "user" ? (
+                <UserMessage
+                  key={message.clientKey || message.id}
+                  message={message}
+                  isBusy={isBusy}
+                  onEditAndResubmit={onEditAndResubmit}
+                />
+              ) : (
+                <AssistantMessage
+                  key={message.clientKey || message.id}
+                  message={message}
+                  isBusy={isBusy}
+                  onRegenerate={onRegenerate}
+                  onStop={onStop}
+                  onRetry={onRetry}
+                />
+              )
             )
           )}
         </div>

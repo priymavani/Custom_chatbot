@@ -62,18 +62,23 @@ function UserMessageComponent({ message, isBusy, onEditAndResubmit }) {
             aria-label="Edit your message"
             className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-foreground focus:outline-none"
           />
-          <div className="mt-2.5 flex items-center justify-end gap-2">
-            <Button type="button" variant="ghost" size="sm" onClick={handleCancel}>
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              disabled={!draft.trim() || isBusy}
-              onClick={handleSave}
-            >
-              Save & Submit
-            </Button>
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] text-muted-foreground">
+              Editing removes subsequent messages and generates a new response.
+            </span>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="ghost" size="sm" onClick={handleCancel}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!draft.trim() || isBusy}
+                onClick={handleSave}
+              >
+                Save & Submit
+              </Button>
+            </div>
           </div>
         </div>
       </div>
