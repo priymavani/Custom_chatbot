@@ -1,159 +1,209 @@
-import { NextResponse } from "next/server";
 import { getAiConfig } from "@/config/ai.config";
-import { formatSseEvent } from "@/lib/stream";
-import { startChatOrchestration } from "@/services/ai/orchestrator";
-import { AppError, ERROR_CODES, isAbortError, normalizeError } from "@/utils/errorHandler";
-import { checkRateLimit } from "@/utils/rateLimiter";
+import { getGuestConfig } from "@/config/app.config";
+import { errorJsonResponse, getClientIp, readJsonBody } from "@/lib/apiResponse";
+import {
+  assertSameOrigin,
+  clearGuestCookie,
+  getCurrentSession,
+  getGuestTokenFromCookies,
+  setGuestCookie,
+} from "@/lib/auth";
+import { createSseResponse } from "@/lib/sseResponse";
+import {
+  startAuthenticatedChatTurn,
+  startGuestChatTurn,
+} from "@/services/ai/orchestrator";
+import {
+  buildGuestUsagePayload,
+  createGuestSession,
+  resolveGuestSessionFromToken,
+} from "@/services/guest/guestSession.service";
+import { AppError, ERROR_CODES, isAbortError } from "@/utils/errorHandler";
+import { checkPersistentRateLimit } from "@/utils/rateLimiter";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function getClientIdentifier(request) {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    return forwarded.split(",")[0].trim();
-  }
-  return request.headers.get("x-real-ip")?.trim() || "local-dev";
-}
-
-function errorJsonResponse(normalized) {
-  const headers = {};
-  if (normalized.retryAfterSeconds) {
-    headers["Retry-After"] = String(normalized.retryAfterSeconds);
-  }
-
-  return NextResponse.json(
-    {
-      error: {
-        code: normalized.code,
-        message: normalized.message,
-        retryable: normalized.retryable,
-        ...(normalized.retryAfterSeconds
-          ? { retryAfterSeconds: normalized.retryAfterSeconds }
-          : {}),
-      },
-    },
-    { status: normalized.status, headers }
-  );
-}
-
 export async function POST(request) {
   let config;
   try {
+    assertSameOrigin(request);
     config = getAiConfig();
-  } catch (error) {
-    return errorJsonResponse(normalizeError(error));
-  }
 
-  const rateResult = checkRateLimit(getClientIdentifier(request), config.rateLimit);
-  if (!rateResult.allowed) {
-    return errorJsonResponse({
-      code: ERROR_CODES.RATE_LIMIT_EXCEEDED,
-      message: "Rate limit exceeded. Please wait before sending another message.",
-      status: 429,
-      retryable: true,
-      retryAfterSeconds: rateResult.retryAfterSeconds,
-    });
-  }
+    const authSession = await getCurrentSession();
 
-  let rawBody;
-  try {
-    rawBody = await request.text();
-  } catch {
-    return errorJsonResponse(
-      normalizeError(
-        new AppError(ERROR_CODES.INVALID_REQUEST, "Unable to read request body.", {
-          status: 400,
-        })
-      )
-    );
-  }
+    if (authSession) {
+      const userId = String(authSession.user._id);
+      const rateResult = await checkPersistentRateLimit(
+        `chat:user:${userId}`,
+        config.rateLimit
+      );
+      if (!rateResult.allowed) {
+        throw new AppError(
+          ERROR_CODES.RATE_LIMIT_EXCEEDED,
+          "Rate limit exceeded. Please wait before sending another message.",
+          {
+            status: 429,
+            retryable: true,
+            retryAfterSeconds: rateResult.retryAfterSeconds,
+          }
+        );
+      }
 
-  const byteLength = Buffer.byteLength(rawBody, "utf8");
-  if (byteLength > config.requestLimits.maxRequestBytes) {
-    return errorJsonResponse(
-      normalizeError(
-        new AppError(
-          ERROR_CODES.PAYLOAD_TOO_LARGE,
-          "Request payload exceeds the maximum allowed size.",
-          { status: 413 }
-        )
-      )
-    );
-  }
+      const payload = await readJsonBody(request, {
+        maxBytes: config.requestLimits.maxRequestBytes,
+      });
 
-  let payload;
-  try {
-    payload = JSON.parse(rawBody);
-  } catch {
-    return errorJsonResponse(
-      normalizeError(
-        new AppError(ERROR_CODES.INVALID_REQUEST, "Request body must be valid JSON.", {
-          status: 400,
-        })
-      )
-    );
-  }
+      const abortController = new AbortController();
+      const onRequestAbort = () => abortController.abort();
+      request.signal?.addEventListener("abort", onRequestAbort, { once: true });
 
-  const abortController = new AbortController();
-  const onRequestAbort = () => abortController.abort();
-  request.signal?.addEventListener("abort", onRequestAbort, { once: true });
+      let orchestration;
+      try {
+        orchestration = await startAuthenticatedChatTurn(
+          { userId, payload },
+          { signal: abortController.signal, config }
+        );
+      } catch (error) {
+        request.signal?.removeEventListener("abort", onRequestAbort);
+        if (abortController.signal.aborted || isAbortError(error)) {
+          return new Response(null, { status: 499 });
+        }
+        throw error;
+      }
 
-  let orchestration;
-  try {
-    orchestration = await startChatOrchestration(payload, {
-      signal: abortController.signal,
-      config,
-    });
-  } catch (error) {
-    request.signal?.removeEventListener("abort", onRequestAbort);
-
-    if (abortController.signal.aborted || isAbortError(error)) {
-      return new Response(null, { status: 499 });
+      return createSseResponse(orchestration, request, abortController, onRequestAbort);
     }
 
-    return errorJsonResponse(normalizeError(error));
-  }
+    // Guest chat flow
+    const guestConfig = getGuestConfig();
+    if (!guestConfig.enabled) {
+      throw new AppError(
+        ERROR_CODES.GUEST_CHAT_DISABLED,
+        "Guest chat is currently disabled. Please log in to continue.",
+        { status: 401 }
+      );
+    }
 
-  const encoder = new TextEncoder();
+    const clientIp = getClientIp(request);
+    const ipRate = await checkPersistentRateLimit(
+      `guest:ip:${clientIp}`,
+      guestConfig.ipRateLimit
+    );
+    if (!ipRate.allowed) {
+      throw new AppError(
+        ERROR_CODES.RATE_LIMIT_EXCEEDED,
+        "Too many guest requests from this network. Please wait or log in.",
+        {
+          status: 429,
+          retryable: true,
+          retryAfterSeconds: ipRate.retryAfterSeconds,
+        }
+      );
+    }
 
-  const stream = new ReadableStream({
-    async start(controller) {
-      try {
-        for await (const sseEvent of orchestration.streamEvents()) {
-          if (abortController.signal.aborted) {
-            break;
-          }
-          const chunk = formatSseEvent(sseEvent.event, sseEvent.data);
-          controller.enqueue(encoder.encode(chunk));
+    const globalGuestRate = await checkPersistentRateLimit(
+      "guest:global:hour",
+      guestConfig.sharedSafeguard
+    );
+    if (!globalGuestRate.allowed) {
+      throw new AppError(
+        ERROR_CODES.RATE_LIMIT_EXCEEDED,
+        "Guest capacity is temporarily busy. Please log in or try again shortly.",
+        {
+          status: 429,
+          retryable: true,
+          retryAfterSeconds: globalGuestRate.retryAfterSeconds,
         }
-      } catch {
-        // Stream iteration errors are normalized inside orchestrator.streamEvents()
-      } finally {
-        request.signal?.removeEventListener("abort", onRequestAbort);
-        try {
-          controller.close();
-        } catch {
-          // Ignore if stream was already closed/cancelled
-        }
+      );
+    }
+
+    const payload = await readJsonBody(request, {
+      maxBytes: config.requestLimits.maxRequestBytes,
+    });
+
+    const existingToken = await getGuestTokenFromCookies();
+    let guestSession = null;
+    let newGuestCookie = null;
+
+    if (existingToken) {
+      const resolved = await resolveGuestSessionFromToken(existingToken, guestConfig);
+      if (resolved.status === "expired") {
+        const res = errorJsonResponse(
+          new AppError(
+            ERROR_CODES.GUEST_SESSION_EXPIRED,
+            "Your guest session has expired. Log in or send a new message to start fresh.",
+            { status: 401 }
+          )
+        );
+        clearGuestCookie(res);
+        return res;
       }
-    },
-    cancel() {
-      abortController.abort();
+
+      if (resolved.status === "exhausted") {
+        return errorJsonResponse(
+          new AppError(
+            ERROR_CODES.GUEST_LIMIT_REACHED,
+            "Log in or create an account to continue chatting.",
+            { status: 403 }
+          ),
+          {
+            extra: {
+              guestUsage: buildGuestUsagePayload(resolved.session, guestConfig),
+            },
+          }
+        );
+      }
+
+      if (resolved.status === "active" && resolved.session) {
+        guestSession = resolved.session;
+      }
+    }
+
+    if (!guestSession) {
+      const created = await createGuestSession(guestConfig);
+      guestSession = created.session;
+      newGuestCookie = { token: created.token, expiresAt: created.expiresAt };
+    }
+
+    const abortController = new AbortController();
+    const onRequestAbort = () => abortController.abort();
+    request.signal?.addEventListener("abort", onRequestAbort, { once: true });
+
+    let orchestration;
+    try {
+      orchestration = await startGuestChatTurn(
+        { guestSession, payload },
+        { signal: abortController.signal, config, guestConfig }
+      );
+    } catch (error) {
       request.signal?.removeEventListener("abort", onRequestAbort);
-    },
-  });
+      if (abortController.signal.aborted || isAbortError(error)) {
+        return new Response(null, { status: 499 });
+      }
+      const errRes = errorJsonResponse(error, {
+        extra:
+          error?.code === ERROR_CODES.GUEST_LIMIT_REACHED
+            ? { guestUsage: buildGuestUsagePayload(guestSession, guestConfig) }
+            : null,
+      });
+      if (newGuestCookie) {
+        setGuestCookie(errRes, newGuestCookie.token, newGuestCookie.expiresAt);
+      }
+      return errRes;
+    }
 
-  const responseHeaders = {
-    "Content-Type": "text/event-stream; charset=utf-8",
-    "Cache-Control": "no-cache, no-transform",
-    Connection: "keep-alive",
-    "X-Accel-Buffering": "no",
-    ...(orchestration.rateLimitHeaders || {}),
-  };
-
-  return new Response(stream, {
-    status: 200,
-    headers: responseHeaders,
-  });
+    const response = createSseResponse(
+      orchestration,
+      request,
+      abortController,
+      onRequestAbort
+    );
+    if (newGuestCookie) {
+      setGuestCookie(response, newGuestCookie.token, newGuestCookie.expiresAt);
+    }
+    return response;
+  } catch (error) {
+    return errorJsonResponse(error);
+  }
 }
