@@ -13,6 +13,21 @@ export const ERROR_CODES = {
   REQUEST_TIMEOUT: "REQUEST_TIMEOUT",
   STREAM_INTERRUPTED: "STREAM_INTERRUPTED",
   REQUEST_ABORTED: "REQUEST_ABORTED",
+  UNAUTHORIZED: "UNAUTHORIZED",
+  FORBIDDEN: "FORBIDDEN",
+  NOT_FOUND: "NOT_FOUND",
+  CONFLICT: "CONFLICT",
+  CONCURRENT_GENERATION: "CONCURRENT_GENERATION",
+  DUPLICATE_EMAIL: "DUPLICATE_EMAIL",
+  INVALID_CREDENTIALS: "INVALID_CREDENTIALS",
+  GUEST_LIMIT_REACHED: "GUEST_LIMIT_REACHED",
+  GUEST_SESSION_EXPIRED: "GUEST_SESSION_EXPIRED",
+  GUEST_SESSION_INVALID: "GUEST_SESSION_INVALID",
+  GUEST_CHAT_DISABLED: "GUEST_CHAT_DISABLED",
+  GUEST_MIGRATION_FAILED: "GUEST_MIGRATION_FAILED",
+  GUEST_MIGRATION_CONFLICT: "GUEST_MIGRATION_CONFLICT",
+  AUTHENTICATION_REQUIRED: "AUTHENTICATION_REQUIRED",
+  DATABASE_ERROR: "DATABASE_ERROR",
   INTERNAL_ERROR: "INTERNAL_ERROR",
 };
 
@@ -79,8 +94,8 @@ export function parseRetryAfterSeconds(headers) {
 }
 
 /**
- * Normalizes any server or Groq provider error into a safe, user-facing shape.
- * Raw provider error payloads, stack traces, and secrets are never surfaced.
+ * Normalizes any server, database, auth, or Groq provider error into a safe, user-facing shape.
+ * Raw provider/database payloads, stack traces, URIs, and secrets are never surfaced.
  */
 export function normalizeError(error) {
   if (error instanceof AppError) {
@@ -103,10 +118,54 @@ export function normalizeError(error) {
     };
   }
 
+  const errorName = String(error?.name || "");
+  if (errorName === "ValidationError") {
+    return {
+      code: ERROR_CODES.INVALID_REQUEST,
+      message: "Submitted data failed validation.",
+      status: 400,
+      retryable: false,
+      retryAfterSeconds: null,
+    };
+  }
+
+  if (errorName === "CastError") {
+    return {
+      code: ERROR_CODES.INVALID_REQUEST,
+      message: "Invalid resource identifier format.",
+      status: 400,
+      retryable: false,
+      retryAfterSeconds: null,
+    };
+  }
+
+  if (error?.code === 11000) {
+    return {
+      code: ERROR_CODES.CONFLICT,
+      message: "A conflicting record already exists.",
+      status: 409,
+      retryable: false,
+      retryAfterSeconds: null,
+    };
+  }
+
+  if (
+    errorName === "MongooseServerSelectionError" ||
+    errorName === "MongoNetworkError" ||
+    errorName === "MongoTimeoutError"
+  ) {
+    return {
+      code: ERROR_CODES.DATABASE_ERROR,
+      message: "Database service is temporarily unavailable. Please try again.",
+      status: 503,
+      retryable: true,
+      retryAfterSeconds: null,
+    };
+  }
+
   const status = typeof error?.status === "number" ? error.status : null;
   const providerCode = String(error?.code || error?.error?.code || "").toLowerCase();
   const providerType = String(error?.type || error?.error?.type || "").toLowerCase();
-  const errorName = String(error?.name || "");
   const rawMessage = String(error?.message || "").toLowerCase();
   const retryAfterSeconds = parseRetryAfterSeconds(error?.headers);
 
