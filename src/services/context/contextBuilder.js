@@ -46,7 +46,12 @@ function groupIntoTurns(messages) {
 
 /**
  * Builds the server-controlled system instructions and token-budgeted input array
- * for the Groq Responses API.
+ * for the Groq Responses API from server-retrieved conversation history.
+ *
+ * Status policy:
+ * - "failed" or "streaming"/"pending" messages are excluded from context.
+ * - "stopped" partial assistant responses with non-empty text are retained so
+ *   follow-up turns stay coherent with what the user already saw.
  */
 export function buildContext({ messages, config = getAiConfig(), systemPrompt = getSystemPrompt() }) {
   if (!Array.isArray(messages) || messages.length === 0) {
@@ -68,11 +73,19 @@ export function buildContext({ messages, config = getAiConfig(), systemPrompt = 
       );
     }
 
+    // Skip failed or incomplete in-flight assistant messages in persisted history
+    if (
+      msg.status === "failed" ||
+      msg.status === "error" ||
+      msg.status === "streaming" ||
+      msg.status === "pending"
+    ) {
+      continue;
+    }
+
     const text = extractMessageText(msg.content).trim();
     if (!text) {
-      throw new AppError(ERROR_CODES.INVALID_REQUEST, "Messages cannot have empty content.", {
-        status: 400,
-      });
+      continue;
     }
 
     if (msg.id && seenIds.has(msg.id)) {

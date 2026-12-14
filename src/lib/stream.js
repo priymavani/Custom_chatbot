@@ -15,10 +15,13 @@
  */
 
 export const SSE_EVENTS = {
+  CONVERSATION_CREATED: "conversation.created",
   MESSAGE_START: "message.start",
   TEXT_DELTA: "text.delta",
   MESSAGE_COMPLETED: "message.completed",
   USAGE: "usage",
+  GUEST_USAGE: "guest.usage",
+  AUTH_REQUIRED: "auth.required",
   ERROR: "error",
   DONE: "done",
 };

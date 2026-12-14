@@ -5,6 +5,8 @@ export const ALLOWED_CLIENT_ROLES = ["user", "assistant"];
 export const DEFAULT_MAX_MESSAGE_LENGTH = 16000;
 export const DEFAULT_MAX_MESSAGES = 100;
 
+const OBJECT_ID_REGEX = /^[a-fA-F0-9]{24}$/;
+
 const textBlockSchema = z.object({
   type: z.literal("text"),
   text: z.string(),
@@ -14,14 +16,6 @@ const contentSchema = z.union([
   z.string(),
   z.array(textBlockSchema).min(1, "Message content blocks cannot be empty."),
 ]);
-
-const chatMessageSchema = z.object({
-  id: z.string().trim().min(1).max(128).optional(),
-  role: z.enum(["user", "assistant"], {
-    error: "Only 'user' and 'assistant' message roles are accepted.",
-  }),
-  content: contentSchema,
-});
 
 export function extractMessageText(content) {
   if (typeof content === "string") {
@@ -38,56 +32,56 @@ export function extractMessageText(content) {
 
 export function createChatRequestSchema({
   maxMessageLength = DEFAULT_MAX_MESSAGE_LENGTH,
-  maxMessages = DEFAULT_MAX_MESSAGES,
 } = {}) {
   return z
     .object({
       conversationId: z
-        .string()
+        .union([
+          z
+            .string()
+            .trim()
+            .regex(OBJECT_ID_REGEX, "Invalid conversationId format."),
+          z.null(),
+        ])
+        .optional()
+        .default(null),
+      message: z
+        .object({
+          content: contentSchema,
+        })
+        .strict(),
+      requestId: z
+        .string({ error: "requestId is required for idempotency." })
         .trim()
-        .min(1, "conversationId is required.")
-        .max(128, "conversationId must be 128 characters or fewer.")
+        .min(1, "requestId cannot be empty.")
+        .max(128, "requestId must be 128 characters or fewer.")
         .regex(
           /^[a-zA-Z0-9_-]+$/,
-          "conversationId may only contain letters, numbers, hyphens, and underscores."
+          "requestId may only contain letters, numbers, hyphens, and underscores."
         ),
-      messages: z
-        .array(chatMessageSchema)
-        .min(1, "At least one message is required.")
-        .max(maxMessages, `At most ${maxMessages} messages may be sent per request.`),
     })
+    .strict()
     .superRefine((data, ctx) => {
-      data.messages.forEach((message, index) => {
-        const text = extractMessageText(message.content);
-        if (!text.trim()) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["messages", index, "content"],
-            message: "Message content cannot be empty.",
-          });
-        } else if (text.length > maxMessageLength) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["messages", index, "content"],
-            message: `Message exceeds the maximum allowed length of ${maxMessageLength} characters.`,
-          });
-        }
-      });
-
-      const lastMessage = data.messages[data.messages.length - 1];
-      if (lastMessage && lastMessage.role !== "user") {
+      const text = extractMessageText(data.message.content);
+      if (!text.trim()) {
         ctx.addIssue({
           code: "custom",
-          path: ["messages", data.messages.length - 1, "role"],
-          message: "The final message in the request must have role 'user'.",
+          path: ["message", "content"],
+          message: "Message content cannot be empty.",
+        });
+      } else if (text.length > maxMessageLength) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["message", "content"],
+          message: `Message exceeds the maximum allowed length of ${maxMessageLength} characters.`,
         });
       }
     });
 }
 
 /**
- * Validates and normalizes an incoming POST /api/chat payload.
- * Rejects client-supplied system/developer roles and oversized inputs.
+ * Validates and normalizes an incoming Phase 2 POST /api/chat payload.
+ * Rejects client-supplied history, userId, system instructions, or model overrides.
  */
 export function validateChatRequest(payload, limits = {}) {
   const schema = createChatRequestSchema(limits);
@@ -102,12 +96,15 @@ export function validateChatRequest(payload, limits = {}) {
     });
   }
 
+  const text = extractMessageText(result.data.message.content).trim();
+
   return {
-    conversationId: result.data.conversationId,
-    messages: result.data.messages.map((msg, idx) => ({
-      id: msg.id || `msg_${idx + 1}`,
-      role: msg.role,
-      content: extractMessageText(msg.content).trim(),
-    })),
+    conversationId: result.data.conversationId || null,
+    requestId: result.data.requestId,
+    message: {
+      role: "user",
+      text,
+      content: [{ type: "text", text }],
+    },
   };
 }
