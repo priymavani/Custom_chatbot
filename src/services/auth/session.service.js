@@ -73,7 +73,7 @@ export async function validateSessionToken(token) {
   }
 
   const user = await User.findById(session.userId);
-  if (!user) {
+  if (!user || user.accountStatus === "suspended") {
     await Session.deleteOne({ _id: session._id }).catch(() => {});
     return null;
   }
@@ -100,7 +100,13 @@ export async function revokeSessionByToken(token) {
   await Session.deleteOne({ tokenHash });
 }
 
-export async function revokeAllUserSessions(userId) {
+export async function revokeAllUserSessions(userId, { exceptSessionId = null } = {}) {
+  if (!userId) return 0;
   await connectToDatabase();
-  await Session.deleteMany({ userId });
+  const filter = { userId };
+  if (exceptSessionId) {
+    filter._id = { $ne: exceptSessionId };
+  }
+  const res = await Session.deleteMany(filter);
+  return res.deletedCount || 0;
 }

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { AppError, ERROR_CODES } from "@/utils/errorHandler";
 
 export const ALLOWED_CLIENT_ROLES = ["user", "assistant"];
+export const ALLOWED_SEARCH_MODES = ["auto", "web", "images", "none"];
 export const DEFAULT_MAX_MESSAGE_LENGTH = 16000;
 export const DEFAULT_MAX_MESSAGES = 100;
 
@@ -50,6 +51,23 @@ export function createChatRequestSchema({
           content: contentSchema,
         })
         .strict(),
+      searchMode: z
+        .enum(ALLOWED_SEARCH_MODES, {
+          error: "Invalid searchMode. Must be one of auto, web, images, or none.",
+        })
+        .optional()
+        .default("auto"),
+      isTemporary: z.boolean().optional().default(false),
+      attachmentIds: z
+        .array(
+          z
+            .string()
+            .trim()
+            .regex(OBJECT_ID_REGEX, "Invalid attachmentId format.")
+        )
+        .max(10, "Too many attachments in a single message.")
+        .optional()
+        .default([]),
       requestId: z
         .string({ error: "requestId is required for idempotency." })
         .trim()
@@ -101,6 +119,9 @@ export function validateChatRequest(payload, limits = {}) {
   return {
     conversationId: result.data.conversationId || null,
     requestId: result.data.requestId,
+    searchMode: result.data.searchMode || "auto",
+    isTemporary: Boolean(result.data.isTemporary),
+    attachmentIds: Array.from(new Set(result.data.attachmentIds || [])),
     message: {
       role: "user",
       text,

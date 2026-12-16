@@ -58,6 +58,25 @@ export async function updateUserSettings(userId, payload) {
   if (input.preferredLanguage !== undefined) {
     updates["preferences.preferredLanguage"] = input.preferredLanguage;
   }
+  if (input.memoryEnabled !== undefined) {
+    updates["preferences.memoryEnabled"] = input.memoryEnabled;
+  }
+  if (input.automaticMemoryEnabled !== undefined) {
+    updates["preferences.automaticMemoryEnabled"] = input.automaticMemoryEnabled;
+  }
+  if (input.crossChatHistoryEnabled !== undefined) {
+    updates["preferences.crossChatHistoryEnabled"] = input.crossChatHistoryEnabled;
+  }
+  if (input.customInstructions !== undefined) {
+    updates["preferences.customInstructions"] = input.customInstructions;
+  }
+  if (input.responseStyle !== undefined) {
+    updates["preferences.responseStyle"] = input.responseStyle;
+  }
+  if (input.applyCustomInstructionsInTemp !== undefined) {
+    updates["preferences.applyCustomInstructionsInTemp"] =
+      input.applyCustomInstructionsInTemp;
+  }
 
   const updated = await User.findByIdAndUpdate(
     toObjectId(userId, "userId"),

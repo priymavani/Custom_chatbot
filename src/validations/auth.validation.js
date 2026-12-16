@@ -95,10 +95,28 @@ export const updateSettingsSchema = z
       .max(32, "Preferred language must be 32 characters or fewer.")
       .regex(/^[a-zA-Z-]+$/, "Preferred language contains invalid characters.")
       .optional(),
+    memoryEnabled: z.boolean().optional(),
+    automaticMemoryEnabled: z.boolean().optional(),
+    crossChatHistoryEnabled: z.boolean().optional(),
+    customInstructions: z
+      .string()
+      .trim()
+      .max(1500, "Custom instructions must be 1500 characters or fewer.")
+      .optional(),
+    responseStyle: z.enum(["balanced", "concise", "detailed", "technical"]).optional(),
+    applyCustomInstructionsInTemp: z.boolean().optional(),
   })
   .strict()
   .refine(
-    (data) => data.theme !== undefined || data.preferredLanguage !== undefined,
+    (data) =>
+      data.theme !== undefined ||
+      data.preferredLanguage !== undefined ||
+      data.memoryEnabled !== undefined ||
+      data.automaticMemoryEnabled !== undefined ||
+      data.crossChatHistoryEnabled !== undefined ||
+      data.customInstructions !== undefined ||
+      data.responseStyle !== undefined ||
+      data.applyCustomInstructionsInTemp !== undefined,
     {
       message: "At least one settings field must be provided.",
     }

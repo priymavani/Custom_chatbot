@@ -80,6 +80,7 @@ export const listMessagesQuerySchema = z.object({
 export const editMessageBodySchema = z
   .object({
     content: messageContentInputSchema,
+    searchMode: z.enum(["auto", "web", "images", "none"]).optional().default("auto"),
     requestId: z
       .string()
       .trim()
@@ -108,6 +109,7 @@ export const editMessageBodySchema = z
 
 export const regenerateBodySchema = z
   .object({
+    searchMode: z.enum(["auto", "web", "images", "none"]).optional().default("auto"),
     requestId: z
       .string()
       .trim()

@@ -84,6 +84,14 @@ export async function loginUser(payload, { userAgent = null } = {}) {
     );
   }
 
+  if (user.accountStatus === "suspended") {
+    throw new AppError(
+      ERROR_CODES.ACCOUNT_SUSPENDED,
+      "This account has been suspended. Please contact an administrator.",
+      { status: 403 }
+    );
+  }
+
   user.lastLoginAt = new Date();
   await user.save();
 

@@ -1,6 +1,7 @@
 import "server-only";
 import { cookies } from "next/headers";
 import { getAuthConfig, getGuestConfig } from "@/config/app.config";
+import { getFeatureAndLimitsConfig } from "@/config/attachment.config";
 import { toPublicUser } from "@/models/User";
 import {
   createSession as createDbSession,
@@ -67,6 +68,28 @@ export async function requireAuth() {
     user: toPublicUser(sessionData.user),
     userId: String(sessionData.user._id),
   };
+}
+
+export async function requireAdmin() {
+  const { adminDashboardEnabled } = getFeatureAndLimitsConfig();
+  if (!adminDashboardEnabled) {
+    throw new AppError(
+      ERROR_CODES.FORBIDDEN,
+      "Administrator dashboard is disabled on this server.",
+      { status: 403 }
+    );
+  }
+
+  const auth = await requireAuth();
+  if (auth.user?.role !== "admin") {
+    throw new AppError(
+      ERROR_CODES.FORBIDDEN,
+      "Administrator privileges are required for this action.",
+      { status: 403 }
+    );
+  }
+
+  return auth;
 }
 
 export const createSession = createDbSession;
