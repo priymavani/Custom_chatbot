@@ -111,6 +111,8 @@ export async function createGroqResponseStream({
   input,
   maxOutputTokens,
   reasoningEffort = "low",
+  tools,
+  toolChoice,
   maxPreStreamRetries = 1,
   maxRetryAfterSeconds = 5,
   signal,
@@ -120,17 +122,23 @@ export async function createGroqResponseStream({
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      const requestPromise = client.responses.create(
-        {
-          model,
-          instructions,
-          input,
-          max_output_tokens: maxOutputTokens,
-          reasoning: { effort: reasoningEffort },
-          stream: true,
-        },
-        { signal }
-      );
+      const requestBody = {
+        model,
+        instructions,
+        input,
+        max_output_tokens: maxOutputTokens,
+        reasoning: { effort: reasoningEffort },
+        stream: true,
+      };
+
+      if (Array.isArray(tools) && tools.length > 0) {
+        requestBody.tools = tools;
+        if (toolChoice !== undefined) {
+          requestBody.tool_choice = toolChoice;
+        }
+      }
+
+      const requestPromise = client.responses.create(requestBody, { signal });
 
       if (typeof requestPromise?.withResponse === "function") {
         const { data, response } = await requestPromise.withResponse();
@@ -186,6 +194,8 @@ export async function* consumeGroqStream(streamOrEnvelope, { signal } = {}) {
       : streamOrEnvelope;
 
   let streamedText = "";
+  const pendingToolCalls = new Map();
+  const emittedCallIds = new Set();
 
   try {
     for await (const event of stream) {
@@ -201,7 +211,71 @@ export async function* consumeGroqStream(streamOrEnvelope, { signal } = {}) {
           type: "text.delta",
           text: event.delta,
         };
+      } else if (
+        event.type === "response.output_item.added" &&
+        event.item?.type === "function_call"
+      ) {
+        const itemId = event.item.id || event.item.call_id;
+        if (itemId) {
+          pendingToolCalls.set(itemId, {
+            id: event.item.id || null,
+            call_id: event.item.call_id || itemId,
+            name: event.item.name || "",
+            arguments: event.item.arguments || "",
+          });
+        }
+      } else if (
+        event.type === "response.function_call_arguments.delta" &&
+        typeof event.delta === "string"
+      ) {
+        const entry = pendingToolCalls.get(event.item_id);
+        if (entry) {
+          entry.arguments += event.delta;
+        }
+      } else if (
+        event.type === "response.output_item.done" &&
+        event.item?.type === "function_call"
+      ) {
+        const itemId = event.item.id || event.item.call_id;
+        const pending = itemId ? pendingToolCalls.get(itemId) : null;
+        const callId = event.item.call_id || pending?.call_id || itemId;
+        const toolCall = {
+          id: event.item.id || pending?.id || null,
+          call_id: callId,
+          name: event.item.name || pending?.name || "",
+          arguments:
+            (typeof event.item.arguments === "string" && event.item.arguments) ||
+            pending?.arguments ||
+            "{}",
+        };
+        if (callId && !emittedCallIds.has(callId)) {
+          emittedCallIds.add(callId);
+          yield {
+            type: "tool_call",
+            toolCall,
+          };
+        }
       } else if (event.type === "response.completed") {
+        if (Array.isArray(event.response?.output)) {
+          for (const outItem of event.response.output) {
+            if (outItem?.type === "function_call") {
+              const callId = outItem.call_id || outItem.id;
+              if (callId && !emittedCallIds.has(callId)) {
+                emittedCallIds.add(callId);
+                yield {
+                  type: "tool_call",
+                  toolCall: {
+                    id: outItem.id || null,
+                    call_id: callId,
+                    name: outItem.name || "",
+                    arguments: outItem.arguments || "{}",
+                  },
+                };
+              }
+            }
+          }
+        }
+
         const usage = extractUsageMetadata(event.response);
         const fullText = extractResponseText(event.response);
 
@@ -287,4 +361,94 @@ export async function* consumeGroqStream(streamOrEnvelope, { signal } = {}) {
 export async function* streamGroqResponse(params) {
   const envelope = await createGroqResponseStream(params);
   yield* consumeGroqStream(envelope, { signal: params.signal });
+}
+
+/**
+ * Executes a bounded, non-streaming JSON-schema request against Groq's Responses API
+ * for structured tasks such as conditional personal memory extraction.
+ */
+export async function createGroqJsonResponse({
+  model,
+  instructions,
+  input,
+  jsonSchema,
+  schemaName = "structured_output",
+  maxOutputTokens = 512,
+  reasoningEffort = "low",
+  timeoutMs = 10000,
+  signal,
+  config = getAiConfig(),
+  client = getGroqClient(),
+}) {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const onCallerAbort = () => controller.abort();
+  signal?.addEventListener("abort", onCallerAbort, { once: true });
+
+  try {
+    const response = await client.responses.create(
+      {
+        model: model || config.model,
+        instructions,
+        input,
+        max_output_tokens: maxOutputTokens,
+        reasoning: { effort: reasoningEffort },
+        text: {
+          format: {
+            type: "json_schema",
+            name: schemaName,
+            strict: true,
+            schema: jsonSchema,
+          },
+        },
+      },
+      { signal: controller.signal }
+    );
+
+    const rawText = extractResponseText(response);
+    let parsed = null;
+    if (rawText) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+    }
+
+    return {
+      responseId: response?.id || null,
+      rawText,
+      parsed,
+      usage: extractUsageMetadata(response),
+    };
+  } catch (error) {
+    if (timedOut) {
+      throw new AppError(
+        ERROR_CODES.MEMORY_EXTRACTION_FAILED,
+        "Memory extraction timed out.",
+        { status: 504, retryable: false }
+      );
+    }
+    if (signal?.aborted || isAbortError(error)) {
+      throw new AppError(ERROR_CODES.REQUEST_ABORTED, "Request cancelled.", {
+        status: 499,
+        retryable: false,
+      });
+    }
+    const normalized = normalizeError(error);
+    throw new AppError(
+      ERROR_CODES.MEMORY_EXTRACTION_FAILED,
+      normalized.message || "Memory extraction failed.",
+      { status: normalized.status || 502, retryable: false, cause: error }
+    );
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onCallerAbort);
+  }
 }
