@@ -1,12 +1,18 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { FileText } from "lucide-react";
 import { MessageActions } from "@/components/chat/MessageActions";
 import { Button } from "@/components/ui/button";
 import { getMessageText } from "@/store/chatStore";
 
 function UserMessageComponent({ message, isBusy, onEditAndResubmit }) {
   const text = getMessageText(message);
+  const attachments = Array.isArray(message?.content)
+    ? message.content
+        .filter((b) => b?.type === "attachments" && Array.isArray(b.attachments))
+        .flatMap((b) => b.attachments)
+    : [];
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState(text);
   const textareaRef = useRef(null);
@@ -87,6 +93,28 @@ function UserMessageComponent({ message, isBusy, onEditAndResubmit }) {
 
   return (
     <div className="group flex flex-col items-end gap-1">
+      {attachments.length > 0 && (
+        <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5 sm:max-w-[75%]">
+          {attachments.map((att, idx) => (
+            <a
+              key={att.id || idx}
+              href={
+                att.id && /^[a-fA-F0-9]{24}$/.test(String(att.id))
+                  ? `/api/attachments/${att.id}/download`
+                  : "#"
+              }
+              target={att.id ? "_blank" : undefined}
+              rel={att.id ? "noopener noreferrer" : undefined}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 py-1 text-xs text-foreground hover:bg-muted"
+            >
+              <FileText className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              <span className="max-w-[180px] truncate font-medium">
+                {att.originalName || "Attachment"}
+              </span>
+            </a>
+          ))}
+        </div>
+      )}
       <div className="max-w-[85%] rounded-2xl bg-secondary px-4 py-2.5 text-[15px] leading-relaxed text-secondary-foreground sm:max-w-[75%]">
         <p className="whitespace-pre-wrap break-words">{text}</p>
       </div>

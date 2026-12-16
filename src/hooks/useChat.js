@@ -25,7 +25,11 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
   const conversationsPagination = useChatStore((s) => s.conversationsPagination);
   const messagesByConversation = useChatStore((s) => s.messagesByConversation);
   const activeConversationId = useChatStore((s) => s.activeConversationId);
+  const isTemporaryMode = useChatStore((s) => s.isTemporaryMode);
+  const temporaryConversation = useChatStore((s) => s.temporaryConversation);
   const draftInput = useChatStore((s) => s.draftInput);
+  const searchMode = useChatStore((s) => s.searchMode);
+  const pendingAttachments = useChatStore((s) => s.pendingAttachments);
   const isLoadingConversations = useChatStore((s) => s.isLoadingConversations);
   const isLoadingMessages = useChatStore((s) => s.isLoadingMessages);
   const isStreaming = useChatStore((s) => s.isStreaming);
@@ -43,6 +47,7 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
   const setAuthModalMode = useChatStore((s) => s.setAuthModalMode);
   const setTheme = useChatStore((s) => s.setTheme);
   const setDraftInput = useChatStore((s) => s.setDraftInput);
+  const setSearchMode = useChatStore((s) => s.setSearchMode);
   const setConversations = useChatStore((s) => s.setConversations);
   const setArchivedConversations = useChatStore((s) => s.setArchivedConversations);
   const upsertConversation = useChatStore((s) => s.upsertConversation);
@@ -50,11 +55,22 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
     (s) => s.removeConversationFromState
   );
   const setActiveConversationId = useChatStore((s) => s.setActiveConversationId);
+  const setTemporaryMode = useChatStore((s) => s.setTemporaryMode);
   const setMessagesForConversation = useChatStore((s) => s.setMessagesForConversation);
   const promoteDraftConversation = useChatStore((s) => s.promoteDraftConversation);
   const addMessage = useChatStore((s) => s.addMessage);
   const reconcileMessageIds = useChatStore((s) => s.reconcileMessageIds);
   const appendDeltaToMessage = useChatStore((s) => s.appendDeltaToMessage);
+  const setImagesForMessage = useChatStore((s) => s.setImagesForMessage);
+  const setSourcesForMessage = useChatStore((s) => s.setSourcesForMessage);
+  const setDocumentSourcesForMessage = useChatStore(
+    (s) => s.setDocumentSourcesForMessage
+  );
+  const addPendingAttachment = useChatStore((s) => s.addPendingAttachment);
+  const updatePendingAttachment = useChatStore((s) => s.updatePendingAttachment);
+  const removePendingAttachment = useChatStore((s) => s.removePendingAttachment);
+  const clearPendingAttachments = useChatStore((s) => s.clearPendingAttachments);
+  const appendMemoryNoticeToMessage = useChatStore((s) => s.appendMemoryNoticeToMessage);
   const updateMessage = useChatStore((s) => s.updateMessage);
   const replaceUserMessageAndTruncate = useChatStore(
     (s) => s.replaceUserMessageAndTruncate
@@ -70,7 +86,7 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
   const activeConversation = activeConversationId
     ? conversations.find((c) => c.id === activeConversationId) ||
       archivedConversations.find((c) => c.id === activeConversationId) ||
-      null
+      (temporaryConversation?.id === activeConversationId ? temporaryConversation : null)
     : null;
 
   const currentMessagesKey = activeConversationId || DRAFT_CONVERSATION_KEY;
@@ -313,7 +329,8 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
             json?.requiresAuthentication ||
             errorCode === "GUEST_LIMIT_REACHED" ||
             errorCode === "GUEST_CHAT_DISABLED" ||
-            errorCode === "GUEST_SESSION_EXPIRED"
+            errorCode === "GUEST_SESSION_EXPIRED" ||
+            errorCode === "SEARCH_NOT_ALLOWED"
           ) {
             if (tempUserId) {
               removeMessagesFrom(activeKey, tempUserId);
@@ -388,6 +405,120 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
                   model: data?.model || msg.metadata?.model || null,
                 },
               }));
+            } else if (event === SSE_EVENTS.TOOL_START) {
+              updateMessage(activeKey, activeAssistantId, (msg) => {
+                const existingTools = Array.isArray(msg.metadata?.toolsUsed)
+                  ? msg.metadata.toolsUsed
+                  : [];
+                const nextTools =
+                  data?.tool && !existingTools.includes(data.tool)
+                    ? [...existingTools, data.tool]
+                    : existingTools;
+                return {
+                  ...msg,
+                  metadata: {
+                    ...msg.metadata,
+                    toolsUsed: nextTools,
+                    toolStatus: {
+                      state: "running",
+                      tool: data?.tool || "web_search",
+                      callId: data?.callId || null,
+                      label: data?.label || "Searching...",
+                      query: data?.query || "",
+                    },
+                  },
+                };
+              });
+            } else if (event === SSE_EVENTS.TOOL_COMPLETED) {
+              updateMessage(activeKey, activeAssistantId, (msg) => ({
+                ...msg,
+                metadata: {
+                  ...msg.metadata,
+                  toolStatus:
+                    msg.metadata?.toolStatus?.state === "error"
+                      ? msg.metadata.toolStatus
+                      : null,
+                },
+              }));
+            } else if (event === SSE_EVENTS.TOOL_ERROR) {
+              updateMessage(activeKey, activeAssistantId, (msg) => ({
+                ...msg,
+                metadata: {
+                  ...msg.metadata,
+                  toolStatus: {
+                    state: "error",
+                    tool: data?.tool || null,
+                    code: data?.code || "TOOL_EXECUTION_FAILED",
+                    message:
+                      data?.message || "External search failed for this request.",
+                  },
+                },
+              }));
+            } else if (event === SSE_EVENTS.IMAGES) {
+              setImagesForMessage(
+                activeKey,
+                activeAssistantId,
+                Array.isArray(data?.images) ? data.images : []
+              );
+            } else if (event === SSE_EVENTS.SOURCES) {
+              setSourcesForMessage(
+                activeKey,
+                activeAssistantId,
+                Array.isArray(data?.sources) ? data.sources : []
+              );
+            } else if (event === SSE_EVENTS.DOCUMENT_SOURCES) {
+              setDocumentSourcesForMessage(
+                activeKey,
+                activeAssistantId,
+                Array.isArray(data?.documentSources) ? data.documentSources : []
+              );
+            } else if (event === SSE_EVENTS.MEMORY_USED) {
+              if (data?.count > 0) {
+                appendMemoryNoticeToMessage(activeKey, activeAssistantId, {
+                  type: "used",
+                  count: data.count,
+                });
+              }
+            } else if (event === SSE_EVENTS.MEMORY_SAVED) {
+              appendMemoryNoticeToMessage(activeKey, activeAssistantId, {
+                type: "saved",
+                memoryId: data?.memoryId || null,
+                key: data?.key || null,
+                description: data?.description || null,
+              });
+            } else if (event === SSE_EVENTS.MEMORY_UPDATED) {
+              appendMemoryNoticeToMessage(activeKey, activeAssistantId, {
+                type: "updated",
+                memoryId: data?.memoryId || null,
+                key: data?.key || null,
+                description: data?.description || null,
+              });
+            } else if (event === SSE_EVENTS.MEMORY_DELETED) {
+              appendMemoryNoticeToMessage(activeKey, activeAssistantId, {
+                type: "deleted",
+                memoryId: data?.memoryId || null,
+                key: data?.key || null,
+              });
+            } else if (event === SSE_EVENTS.CONTEXT_RETRIEVED) {
+              if (Array.isArray(data?.provenance) && data.provenance.length > 0) {
+                updateMessage(activeKey, activeAssistantId, (msg) => ({
+                  ...msg,
+                  metadata: {
+                    ...msg.metadata,
+                    contextProvenance: data.provenance,
+                  },
+                }));
+              }
+            } else if (event === SSE_EVENTS.INSPECTOR_COMPLETED) {
+              if (data?.trace) {
+                updateMessage(activeKey, activeAssistantId, (msg) => ({
+                  ...msg,
+                  metadata: {
+                    ...msg.metadata,
+                    executionTrace: data.trace,
+                  },
+                }));
+              }
             } else if (event === SSE_EVENTS.TEXT_DELTA) {
               const delta = typeof data?.text === "string" ? data.text : "";
               if (delta) {
@@ -417,6 +548,10 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
                   ...msg.metadata,
                   provider: data?.provider || msg.metadata?.provider || null,
                   model: data?.model || msg.metadata?.model || null,
+                  toolStatus:
+                    msg.metadata?.toolStatus?.state === "running"
+                      ? null
+                      : msg.metadata?.toolStatus || null,
                 },
               }));
               const existingConv = useChatStore
@@ -526,6 +661,7 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
     },
     [
       appendDeltaToMessage,
+      appendMemoryNoticeToMessage,
       clearError,
       handleAuthExpired,
       openAuthModal,
@@ -535,6 +671,9 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
       setDraftInput,
       setError,
       setGuestUsage,
+      setImagesForMessage,
+      setSourcesForMessage,
+      setDocumentSourcesForMessage,
       setStreamingState,
       updateMessage,
       upsertConversation,
@@ -567,12 +706,32 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
       const tempAssistantId = createId("tmp_a");
       const requestId = createId("req");
 
+      const currentPending = useChatStore.getState().pendingAttachments || [];
+      if (currentPending.some((a) => a.status === "uploading" || a.status === "processing")) {
+        setError({
+          code: "DOCUMENT_PROCESSING_PENDING",
+          message: "Please wait until file processing finishes before sending.",
+          retryable: true,
+        });
+        return;
+      }
+
+      const readyAttachments = currentPending.filter(
+        (a) => a.status === "ready" && a.attachmentId
+      );
+      const attachmentIds = readyAttachments.map((a) => a.attachmentId);
+
       const userMessage = createMessage({
         id: tempUserId,
         clientKey: tempUserId,
         conversationId: convId,
         role: "user",
         text,
+        attachments: readyAttachments.map((a) => ({
+          id: a.attachmentId,
+          originalName: a.name,
+          sizeBytes: a.size,
+        })),
         status: "completed",
       });
 
@@ -588,6 +747,7 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
       addMessage(convKey, userMessage);
       addMessage(convKey, assistantPlaceholder);
       setDraftInput("");
+      clearPendingAttachments();
 
       await streamEndpoint({
         url: "/api/chat",
@@ -596,6 +756,9 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
           message: {
             content: [{ type: "text", text }],
           },
+          attachmentIds,
+          searchMode: state.searchMode || "auto",
+          isTemporary: Boolean(state.isTemporaryMode),
           requestId,
         },
         initialConvKey: convKey,
@@ -604,7 +767,170 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
         originalDraftText: text,
       });
     },
-    [addMessage, openAuthModal, setDraftInput, streamEndpoint]
+    [addMessage, clearPendingAttachments, openAuthModal, setDraftInput, setError, streamEndpoint]
+  );
+
+  const processSingleAttachment = useCallback(
+    async (localId, file, existingAttachmentId = null) => {
+      const state = useChatStore.getState();
+      if (state.authStatus !== "authenticated") {
+        openAuthModal("login", "GUEST_ATTACHMENT_RESTRICTED");
+        return;
+      }
+
+      try {
+        let attachmentId = existingAttachmentId;
+
+        if (!attachmentId) {
+          updatePendingAttachment(localId, {
+            status: "uploading",
+            progress: 10,
+            errorMessage: null,
+          });
+
+          const uploadResult = await new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open("POST", "/api/attachments");
+
+            xhr.upload.onprogress = (ev) => {
+              if (ev.lengthComputable) {
+                const pct = Math.min(95, Math.max(10, Math.round((ev.loaded / ev.total) * 100)));
+                updatePendingAttachment(localId, { progress: pct });
+              }
+            };
+
+            xhr.onload = () => {
+              let parsed = {};
+              try {
+                parsed = JSON.parse(xhr.responseText || "{}");
+              } catch {
+                parsed = {};
+              }
+              if (xhr.status >= 200 && xhr.status < 300 && parsed?.attachment?.id) {
+                resolve(parsed.attachment);
+              } else {
+                reject(new Error(parsed?.error?.message || `Upload failed (${xhr.status}).`));
+              }
+            };
+
+            xhr.onerror = () => reject(new Error("Network error while uploading file."));
+
+            const form = new FormData();
+            form.append("file", file);
+            if (state.activeConversationId) {
+              form.append("conversationId", state.activeConversationId);
+            }
+            if (state.isTemporaryMode) {
+              form.append("isTemporary", "true");
+            }
+            xhr.send(form);
+          });
+
+          attachmentId = uploadResult.id;
+          updatePendingAttachment(localId, {
+            attachmentId,
+            name: uploadResult.originalName || file.name,
+            status: "processing",
+            progress: 100,
+          });
+        } else {
+          updatePendingAttachment(localId, {
+            status: "processing",
+            progress: 100,
+            errorMessage: null,
+          });
+        }
+
+        const procRes = await fetch(`/api/attachments/${attachmentId}/process`, {
+          method: "POST",
+        });
+        const procData = await procRes.json().catch(() => ({}));
+        if (!procRes.ok || !procData?.attachment) {
+          throw new Error(procData?.error?.message || "Document processing failed.");
+        }
+
+        updatePendingAttachment(localId, {
+          attachmentId,
+          status: "ready",
+          chunkCount: procData.attachment.chunkCount || 0,
+          pageCount: procData.attachment.pageCount ?? null,
+          isTruncated: Boolean(procData.attachment.isTruncated),
+          errorMessage: null,
+        });
+      } catch (err) {
+        updatePendingAttachment(localId, {
+          status: "failed",
+          errorMessage: err?.message || "Attachment upload failed.",
+        });
+      }
+    },
+    [openAuthModal, updatePendingAttachment]
+  );
+
+  const addAttachmentFiles = useCallback(
+    async (fileList) => {
+      const state = useChatStore.getState();
+      if (state.authStatus !== "authenticated") {
+        openAuthModal("login", "GUEST_ATTACHMENT_RESTRICTED");
+        return;
+      }
+
+      const files = Array.from(fileList || []).filter(Boolean);
+      if (files.length === 0) return;
+
+      const availableSlots = Math.max(0, 3 - state.pendingAttachments.length);
+      if (availableSlots === 0) {
+        setError({
+          code: "ATTACHMENT_LIMIT_EXCEEDED",
+          message: "Maximum of 3 attachments per message reached.",
+          retryable: false,
+        });
+        return;
+      }
+
+      const selected = files.slice(0, availableSlots);
+      for (const file of selected) {
+        const localId = createId("att");
+        addPendingAttachment({
+          localId,
+          attachmentId: null,
+          file,
+          name: file.name,
+          size: file.size,
+          status: "uploading",
+          progress: 5,
+          errorMessage: null,
+        });
+        void processSingleAttachment(localId, file);
+      }
+    },
+    [addPendingAttachment, openAuthModal, processSingleAttachment, setError]
+  );
+
+  const retryPendingAttachment = useCallback(
+    async (localId) => {
+      const item = (useChatStore.getState().pendingAttachments || []).find(
+        (a) => a.localId === localId
+      );
+      if (!item?.file) return;
+      await processSingleAttachment(localId, item.file, item.attachmentId || null);
+    },
+    [processSingleAttachment]
+  );
+
+  const removeAttachmentItem = useCallback(
+    async (localId) => {
+      const item = (useChatStore.getState().pendingAttachments || []).find(
+        (a) => a.localId === localId
+      );
+      removePendingAttachment(localId);
+      if (item?.attachmentId) {
+        await fetch(`/api/attachments/${item.attachmentId}`, {
+          method: "DELETE",
+        }).catch(() => {});
+      }
+    },
+    [removePendingAttachment]
   );
 
   const regenerateResponse = useCallback(
@@ -652,7 +978,10 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
 
       await streamEndpoint({
         url: `/api/conversations/${convId}/messages/${assistantMessageId}/regenerate`,
-        body: { requestId: createId("regen") },
+        body: {
+          searchMode: state.searchMode || "auto",
+          requestId: createId("regen"),
+        },
         initialConvKey: convId,
         tempAssistantId,
       });
@@ -696,6 +1025,7 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
         url: `/api/conversations/${convId}/messages/${userMessageId}/edit`,
         body: {
           content: [{ type: "text", text: trimmed }],
+          searchMode: state.searchMode || "auto",
           requestId: createId("edit"),
         },
         initialConvKey: convId,
@@ -766,9 +1096,15 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
     useChatStore.setState((prev) => {
       const next = { ...prev.messagesByConversation };
       delete next[DRAFT_CONVERSATION_KEY];
+      if (prev.temporaryConversation?.id) {
+        delete next[prev.temporaryConversation.id];
+      }
       return {
         messagesByConversation: next,
         activeConversationId: null,
+        isTemporaryMode: false,
+        temporaryConversation: null,
+        searchMode: "auto",
         draftInput: "",
         error: null,
       };
@@ -781,6 +1117,27 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
     setGuestUsage,
     stopGeneration,
   ]);
+
+  const startTemporaryChat = useCallback(() => {
+    const state = useChatStore.getState();
+    if (state.authStatus !== "authenticated") return;
+    if (state.isStreaming) {
+      stopGeneration();
+    }
+    setTemporaryMode(true);
+    setDraftInput("");
+    clearError();
+  }, [clearError, setDraftInput, setTemporaryMode, stopGeneration]);
+
+  const exitTemporaryChat = useCallback(() => {
+    const state = useChatStore.getState();
+    if (state.isStreaming) {
+      stopGeneration();
+    }
+    setTemporaryMode(false);
+    setDraftInput("");
+    clearError();
+  }, [clearError, setDraftInput, setTemporaryMode, stopGeneration]);
 
   const migrateGuestConversation = useCallback(
     async (authenticatedUser) => {
@@ -1050,6 +1407,34 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
     [handleAuthExpired, setTheme, setUser]
   );
 
+  const submitFeedback = useCallback(
+    async (messageId, rating) => {
+      const state = useChatStore.getState();
+      if (state.authStatus !== "authenticated" || !messageId) return;
+      const convKey = state.activeConversationId || DRAFT_CONVERSATION_KEY;
+
+      updateMessage(convKey, messageId, (msg) => ({
+        ...msg,
+        feedback: rating ? { rating, reason: "" } : null,
+      }));
+
+      try {
+        if (!rating) {
+          await fetch(`/api/messages/${messageId}/feedback`, { method: "DELETE" });
+        } else {
+          await fetch(`/api/messages/${messageId}/feedback`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ rating }),
+          });
+        }
+      } catch {
+        // Silent fallback; next fetch restores authoritative server feedback
+      }
+    },
+    [updateMessage]
+  );
+
   const logout = useCallback(async () => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
@@ -1075,8 +1460,15 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
     conversationsPagination,
     activeConversation,
     activeConversationId,
+    isTemporaryMode,
+    temporaryConversation,
     activeMessages,
     draftInput,
+    searchMode,
+    pendingAttachments,
+    addAttachmentFiles,
+    retryPendingAttachment,
+    removeAttachmentItem,
     isLoadingConversations,
     isLoadingMessages,
     isStreaming,
@@ -1087,6 +1479,7 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
     closeAuthModal,
     setAuthModalMode,
     setDraftInput,
+    setSearchMode,
     sendMessage,
     stopGeneration,
     regenerateResponse,
@@ -1095,6 +1488,8 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
     clearError,
     switchConversation,
     startNewChat,
+    startTemporaryChat,
+    exitTemporaryChat,
     loadConversations,
     migrateGuestConversation,
     completeAuthWithoutMigration,
@@ -1106,6 +1501,7 @@ export function useChat(initialUser = null, { guestMaxRequests = 2 } = {}) {
     searchConversations,
     updateProfile,
     updateSettings,
+    submitFeedback,
     logout,
   };
 }

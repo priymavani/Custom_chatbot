@@ -14,6 +14,10 @@ export function ChatMessages({
   onRegenerate,
   onStop,
   onRetry,
+  onFeedback = null,
+  onOpenMemoryManager = null,
+  onSelectConversation = null,
+  onInspectTrace = null,
 }) {
   const lastMessage = messages[messages.length - 1];
   const lastTextLength = lastMessage ? getMessageText(lastMessage).length : 0;
@@ -51,6 +55,10 @@ export function ChatMessages({
                   onRegenerate={onRegenerate}
                   onStop={onStop}
                   onRetry={onRetry}
+                  onFeedback={onFeedback}
+                  onOpenMemoryManager={onOpenMemoryManager}
+                  onSelectConversation={onSelectConversation}
+                  onInspectTrace={onInspectTrace}
                 />
               )
             )

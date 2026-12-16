@@ -29,20 +29,22 @@ export function createMessage({
   conversationId,
   role,
   text = "",
+  attachments = [],
   status = "completed",
   model = null,
 }) {
+  const blocks = [];
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    blocks.push({ type: "attachments", attachments });
+  }
+  blocks.push({ type: "text", text });
+
   return {
     id,
     clientKey,
     conversationId,
     role,
-    content: [
-      {
-        type: "text",
-        text,
-      },
-    ],
+    content: blocks,
     status,
     createdAt: new Date().toISOString(),
     metadata: {
@@ -97,7 +99,11 @@ export const useChatStore = create((set) => ({
   conversationsPagination: initialPagination,
   messagesByConversation: {},
   activeConversationId: null,
+  isTemporaryMode: false,
+  temporaryConversation: null,
   draftInput: "",
+  searchMode: "auto",
+  pendingAttachments: [],
   isLoadingConversations: false,
   isLoadingMessages: false,
   isStreaming: false,
@@ -231,6 +237,13 @@ export const useChatStore = create((set) => ({
 
   setDraftInput: (draftInput) => set({ draftInput }),
 
+  setSearchMode: (searchMode) =>
+    set({
+      searchMode: ["auto", "web", "images", "none"].includes(searchMode)
+        ? searchMode
+        : "auto",
+    }),
+
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
 
   toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
@@ -316,10 +329,57 @@ export const useChatStore = create((set) => ({
     }),
 
   setActiveConversationId: (activeConversationId) =>
-    set({
+    set((state) => ({
       activeConversationId,
+      isTemporaryMode: false,
+      temporaryConversation: null,
+      pendingAttachments:
+        state.activeConversationId !== activeConversationId ? [] : state.pendingAttachments,
+      searchMode:
+        state.activeConversationId !== activeConversationId ? "auto" : state.searchMode,
       error: null,
+    })),
+
+  setTemporaryMode: (enabled) =>
+    set((state) => {
+      const nextMessages = { ...state.messagesByConversation };
+      delete nextMessages[DRAFT_CONVERSATION_KEY];
+      if (state.temporaryConversation?.id) {
+        delete nextMessages[state.temporaryConversation.id];
+      }
+      return {
+        isTemporaryMode: Boolean(enabled),
+        temporaryConversation: null,
+        activeConversationId: null,
+        pendingAttachments: [],
+        messagesByConversation: nextMessages,
+        searchMode: "auto",
+        error: null,
+      };
     }),
+
+  addPendingAttachment: (item) =>
+    set((state) => ({
+      pendingAttachments: [...state.pendingAttachments, item],
+    })),
+
+  updatePendingAttachment: (localId, updater) =>
+    set((state) => ({
+      pendingAttachments: state.pendingAttachments.map((item) =>
+        item.localId === localId
+          ? typeof updater === "function"
+            ? updater(item)
+            : { ...item, ...updater }
+          : item
+      ),
+    })),
+
+  removePendingAttachment: (localId) =>
+    set((state) => ({
+      pendingAttachments: state.pendingAttachments.filter((item) => item.localId !== localId),
+    })),
+
+  clearPendingAttachments: () => set({ pendingAttachments: [] }),
 
   setMessagesForConversation: (conversationId, messages, pagination = null) =>
     set((state) => ({
@@ -351,6 +411,15 @@ export const useChatStore = create((set) => ({
           })),
         };
         delete nextMessages[DRAFT_CONVERSATION_KEY];
+      }
+
+      if (conversation.isTemporary) {
+        return {
+          temporaryConversation: conversation,
+          isTemporaryMode: true,
+          messagesByConversation: nextMessages,
+          activeConversationId: conversation.id,
+        };
       }
 
       return {
@@ -431,12 +500,189 @@ export const useChatStore = create((set) => ({
             items: bucket.items.map((msg) => {
               if (msg.id !== messageId) return msg;
               const existingText = getMessageText(msg);
-              const otherBlocks = Array.isArray(msg.content)
-                ? msg.content.filter((block) => block.type !== "text")
-                : [];
+              const existingBlocks = Array.isArray(msg.content) ? msg.content : [];
+              const attachmentBlocks = existingBlocks.filter((b) => b?.type === "attachments");
+              const imageBlocks = existingBlocks.filter((b) => b?.type === "images");
+              const sourceBlocks = existingBlocks.filter((b) => b?.type === "sources");
+              const docSourceBlocks = existingBlocks.filter(
+                (b) => b?.type === "document_sources"
+              );
+              const extraBlocks = existingBlocks.filter(
+                (b) =>
+                  b &&
+                  b.type !== "text" &&
+                  b.type !== "images" &&
+                  b.type !== "sources" &&
+                  b.type !== "attachments" &&
+                  b.type !== "document_sources"
+              );
               return {
                 ...msg,
-                content: [{ type: "text", text: existingText + deltaText }, ...otherBlocks],
+                content: [
+                  ...attachmentBlocks,
+                  ...imageBlocks,
+                  { type: "text", text: existingText + deltaText },
+                  ...sourceBlocks,
+                  ...docSourceBlocks,
+                  ...extraBlocks,
+                ],
+              };
+            }),
+          },
+        },
+      };
+    }),
+
+  setImagesForMessage: (conversationKey, messageId, images) =>
+    set((state) => {
+      const bucket = state.messagesByConversation[conversationKey];
+      if (!bucket) return state;
+
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationKey]: {
+            ...bucket,
+            items: bucket.items.map((msg) => {
+              if (msg.id !== messageId) return msg;
+              const existingBlocks = Array.isArray(msg.content) ? msg.content : [];
+              const withoutImages = existingBlocks.filter((b) => b?.type !== "images");
+              const nextContent =
+                Array.isArray(images) && images.length > 0
+                  ? [{ type: "images", images }, ...withoutImages]
+                  : withoutImages;
+              return {
+                ...msg,
+                content: nextContent,
+              };
+            }),
+          },
+        },
+      };
+    }),
+
+  setDocumentSourcesForMessage: (conversationKey, messageId, documentSources) =>
+    set((state) => {
+      const bucket = state.messagesByConversation[conversationKey];
+      if (!bucket) return state;
+
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationKey]: {
+            ...bucket,
+            items: bucket.items.map((msg) => {
+              if (msg.id !== messageId) return msg;
+              const existingBlocks = Array.isArray(msg.content) ? msg.content : [];
+              const withoutDocs = existingBlocks.filter(
+                (b) => b?.type !== "document_sources"
+              );
+              const nextContent =
+                Array.isArray(documentSources) && documentSources.length > 0
+                  ? [
+                      ...withoutDocs,
+                      { type: "document_sources", document_sources: documentSources },
+                    ]
+                  : withoutDocs;
+              return {
+                ...msg,
+                content: nextContent,
+              };
+            }),
+          },
+        },
+      };
+    }),
+
+  setSourcesForMessage: (conversationKey, messageId, sources) =>
+    set((state) => {
+      const bucket = state.messagesByConversation[conversationKey];
+      if (!bucket) return state;
+
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationKey]: {
+            ...bucket,
+            items: bucket.items.map((msg) => {
+              if (msg.id !== messageId) return msg;
+              const existingBlocks = Array.isArray(msg.content) ? msg.content : [];
+              const withoutSources = existingBlocks.filter((b) => b?.type !== "sources");
+              const nextContent =
+                Array.isArray(sources) && sources.length > 0
+                  ? [...withoutSources, { type: "sources", sources }]
+                  : withoutSources;
+              return {
+                ...msg,
+                content: nextContent,
+              };
+            }),
+          },
+        },
+      };
+    }),
+
+  setDocumentSourcesForMessage: (conversationKey, messageId, documentSources) =>
+    set((state) => {
+      const bucket = state.messagesByConversation[conversationKey];
+      if (!bucket) return state;
+
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationKey]: {
+            ...bucket,
+            items: bucket.items.map((msg) => {
+              if (msg.id !== messageId) return msg;
+              const existingBlocks = Array.isArray(msg.content) ? msg.content : [];
+              const withoutDocs = existingBlocks.filter(
+                (b) => b?.type !== "document_sources"
+              );
+              const nextContent =
+                Array.isArray(documentSources) && documentSources.length > 0
+                  ? [
+                      ...withoutDocs,
+                      { type: "document_sources", document_sources: documentSources },
+                    ]
+                  : withoutDocs;
+              return {
+                ...msg,
+                content: nextContent,
+              };
+            }),
+          },
+        },
+      };
+    }),
+
+  appendMemoryNoticeToMessage: (conversationKey, messageId, notice) =>
+    set((state) => {
+      const bucket = state.messagesByConversation[conversationKey];
+      if (!bucket || !notice?.type) return state;
+
+      return {
+        messagesByConversation: {
+          ...state.messagesByConversation,
+          [conversationKey]: {
+            ...bucket,
+            items: bucket.items.map((msg) => {
+              if (msg.id !== messageId) return msg;
+              const existing = Array.isArray(msg.metadata?.memoryNotices)
+                ? msg.metadata.memoryNotices
+                : [];
+              const alreadyExists = existing.some(
+                (item) =>
+                  item.type === notice.type &&
+                  (item.memoryId || null) === (notice.memoryId || null)
+              );
+              if (alreadyExists) return msg;
+
+              return {
+                ...msg,
+                metadata: {
+                  ...msg.metadata,
+                  memoryNotices: [...existing, notice],
+                },
               };
             }),
           },
@@ -520,7 +766,11 @@ export const useChatStore = create((set) => ({
       conversationsPagination: initialPagination,
       messagesByConversation: {},
       activeConversationId: null,
+      isTemporaryMode: false,
+      temporaryConversation: null,
       draftInput: "",
+      searchMode: "auto",
+      pendingAttachments: [],
       isLoadingConversations: false,
       isLoadingMessages: false,
       isStreaming: false,

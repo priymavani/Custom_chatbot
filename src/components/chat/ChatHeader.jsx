@@ -1,20 +1,23 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Menu, Moon, PanelLeftOpen, Sun } from "lucide-react";
+import { Download, EyeOff, Menu, Moon, PanelLeftOpen, Sun, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ASSISTANT_IDENTITY } from "@/config/identity.config";
 import { useChatStore } from "@/store/chatStore";
 
 export function ChatHeader({
   title,
   authStatus = "guest",
   guestUsage = null,
-  providerName = "Groq",
-  modelName = "GPT-OSS 20B",
+  isTemporaryMode = false,
+  onExitTemporaryChat = null,
   sidebarOpen,
   onToggleSidebar,
   onSelectTheme,
   onOpenAuthModal,
+  canExport = false,
+  onOpenExport = null,
 }) {
   const theme = useChatStore((s) => s.theme);
   const setTheme = useChatStore((s) => s.setTheme);
@@ -50,17 +53,37 @@ export function ChatHeader({
           <PanelLeftOpen className="hidden h-4 w-4 md:block" />
         </Button>
 
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2">
           <span className="truncate text-sm font-semibold text-foreground">
-            {title || "NovaChat"}
+            {title || ASSISTANT_IDENTITY.name}
           </span>
-          <span className="hidden rounded border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-medium text-muted-foreground sm:inline-block">
-            {providerName} · {modelName}
-          </span>
+          {title && title !== ASSISTANT_IDENTITY.name && (
+            <span className="hidden rounded border border-border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground sm:inline-block">
+              {ASSISTANT_IDENTITY.name}
+            </span>
+          )}
         </div>
       </div>
 
       <div className="flex items-center gap-1.5">
+        {isTemporaryMode && (
+          <div className="flex items-center gap-1.5 rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-[11px] font-medium text-foreground">
+            <EyeOff className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>Temporary Chat</span>
+            {typeof onExitTemporaryChat === "function" && (
+              <button
+                type="button"
+                onClick={onExitTemporaryChat}
+                aria-label="Exit temporary chat"
+                title="Exit temporary chat"
+                className="ml-0.5 rounded-full p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        )}
+
         {authStatus === "guest" && guestUsage && (
           <button
             type="button"
@@ -71,9 +94,18 @@ export function ChatHeader({
           </button>
         )}
 
-        <span className="rounded border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-medium text-muted-foreground sm:hidden">
-          {modelName}
-        </span>
+        {authStatus === "authenticated" && canExport && typeof onOpenExport === "function" && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={onOpenExport}
+            aria-label="Export conversation"
+            title="Export conversation"
+          >
+            <Download className="h-4 w-4" />
+          </Button>
+        )}
 
         {authStatus === "guest" && onOpenAuthModal && (
           <Button
