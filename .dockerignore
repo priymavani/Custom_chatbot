@@ -1,0 +1,11 @@
+node_modules
+.next
+.cache
+.git
+.env
+.env.*
+!.env.example
+npm-debug.log*
+coverage
+tests
+tmp

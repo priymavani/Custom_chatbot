@@ -24,3 +24,11 @@
 - Created lazily only when an unauthenticated visitor sends their first message (`createGuestSession`).
 - 256-bit cryptographically random token (`crypto.randomBytes(32).toString("base64url")`); only `SHA-256` hash is persisted in `GuestSession`.
 - Cookie flags: `httpOnly: true`, `secure: NODE_ENV === "production"`, `sameSite: "lax"`, `path: "/"`, `expires` set from `GUEST_SESSION_TTL_HOURS` (default `24h`).
+
+## 5. Security Controls & Account Lifecycle (Phase 6)
+
+- **Change Password (`POST /api/auth/change-password`):** Verifies current password, updates `passwordHash`, and immediately revokes all other active device sessions.
+- **Session Management & Global Logout:** `GET /api/auth/sessions`, `DELETE /api/auth/sessions?sessionId=...`, and `POST /api/auth/logout-all` allow users to inspect active sessions and terminate all device sessions.
+- **Account Suspension:** Suspended accounts (`User.accountStatus === "suspended"`) are blocked at login (`403 ACCOUNT_SUSPENDED`), all existing sessions are deleted immediately, and `validateSessionToken()` rejects any remaining tokens.
+- **Account Deletion (`POST /api/auth/delete-account`):** Requires password verification plus explicit `"DELETE MY ACCOUNT"` confirmation, cascading deletion across all MongoDB collections and GridFS binary storage.
+- **Password Recovery & Email Verification Limitation:** No SMTP/email delivery provider is configured; password reset emails and email verification remain intentionally disabled rather than emitting fake confirmation states.
