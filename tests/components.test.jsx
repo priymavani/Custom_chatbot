@@ -11,8 +11,10 @@ vi.mock("next/navigation", () => ({
 import { AuthModal } from "@/components/auth/AuthModal";
 import { LoginForm } from "@/components/auth/LoginForm";
 import { SignupForm } from "@/components/auth/SignupForm";
+import { AssistantMessage } from "@/components/chat/AssistantMessage";
 import { ChatHeader } from "@/components/chat/ChatHeader";
 import { ChatInput } from "@/components/chat/ChatInput";
+import { EmptyState } from "@/components/chat/EmptyState";
 import { SettingsDialog } from "@/components/common/SettingsDialog";
 import { CodeBlock } from "@/components/renderers/CodeBlock";
 import { MarkdownRenderer, sanitizeUrl } from "@/components/renderers/MarkdownRenderer";
@@ -97,16 +99,25 @@ describe("UI components and security", () => {
     expect(document.querySelector("script")).toBeNull();
   });
 
-  it("displays Groq provider and GPT-OSS 20B model labels in header and settings", () => {
+  it("displays NovaChat identity in header, welcome screen, assistant messages, and settings", () => {
     render(
       <>
         <ChatHeader
           title="NovaChat"
           authStatus="authenticated"
-          providerName="Groq"
-          modelName="GPT-OSS 20B"
           sidebarOpen={true}
           onToggleSidebar={() => {}}
+        />
+        <EmptyState onSelectPrompt={() => {}} />
+        <AssistantMessage
+          message={{
+            id: "a1",
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "text", text: "I'm NovaChat." }],
+          }}
+          isBusy={false}
+          onRegenerate={() => {}}
         />
         <SettingsDialog
           open={true}
@@ -124,10 +135,12 @@ describe("UI components and security", () => {
       </>
     );
 
-    expect(screen.getByText(/Groq · GPT-OSS 20B/i)).toBeInTheDocument();
-    expect(screen.getByText("AI Provider")).toBeInTheDocument();
-    expect(screen.getByText("Groq")).toBeInTheDocument();
-    expect(screen.getByText("openai/gpt-oss-20b")).toBeInTheDocument();
+    // Header should not display provider/model clutter in normal view
+    expect(screen.queryByText(/Groq · GPT-OSS 20B/i)).toBeNull();
+    expect(screen.getByText(/welcome to novachat/i)).toBeInTheDocument();
+    expect(screen.getByText(/I'm NovaChat\./i)).toBeInTheDocument();
+    expect(screen.getByText("Priy Mavani")).toBeInTheDocument();
+    expect(screen.getByText("Developer settings")).toBeInTheDocument();
   });
 
   it("validates LoginForm and SignupForm inputs before submission", async () => {
@@ -311,7 +324,7 @@ describe("UI components and security", () => {
       );
     });
 
-    expect(screen.getByText(/how can i help you today\?/i)).toBeInTheDocument();
+    expect(screen.getByText(/welcome to novachat/i)).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).toBeNull();
     vi.unstubAllGlobals();
   });

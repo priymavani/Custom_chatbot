@@ -95,7 +95,13 @@ describe("contextBuilder", () => {
     expect.assertions(2);
     try {
       buildContext({
-        messages: [{ id: "m1", role: "user", content: "X".repeat(2000) }],
+        messages: [
+          {
+            id: "m1",
+            role: "user",
+            content: Array.from({ length: 250 }, (_, i) => `token_${i}`).join(" "),
+          },
+        ],
         config: { ...baseConfig, contextTokenBudget: 400, maxOutputTokens: 200 },
         systemPrompt: "System",
       });
