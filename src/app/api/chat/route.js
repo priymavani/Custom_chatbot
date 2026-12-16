@@ -185,7 +185,9 @@ export async function POST(request) {
         extra:
           error?.code === ERROR_CODES.GUEST_LIMIT_REACHED
             ? { guestUsage: buildGuestUsagePayload(guestSession, guestConfig) }
-            : null,
+            : error?.code === ERROR_CODES.SEARCH_NOT_ALLOWED
+              ? { requiresAuthentication: true }
+              : null,
       });
       if (newGuestCookie) {
         setGuestCookie(errRes, newGuestCookie.token, newGuestCookie.expiresAt);

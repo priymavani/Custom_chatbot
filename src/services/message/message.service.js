@@ -2,6 +2,7 @@ import "server-only";
 import { connectToDatabase, runInOptionalTransaction, toObjectId } from "@/lib/mongodb";
 import Conversation, { toPublicConversation } from "@/models/Conversation";
 import Message, { toPublicMessage } from "@/models/Message";
+import { invalidateConversationDerivedContext } from "@/services/context/contextInvalidation.service";
 import {
   acquireConversationLock,
   getOwnedConversationDoc,
@@ -160,6 +161,10 @@ export async function createMessageWithSequence({
       userId: userObjectId,
       guestSessionId: guestObjectId,
       guestExpiresAt: ownerType === "guest" ? guestExpiresAt : null,
+      isTemporary: Boolean(preUpdateConv.isTemporary),
+      temporaryExpiresAt: preUpdateConv.isTemporary
+        ? preUpdateConv.temporaryExpiresAt || null
+        : null,
       role,
       content,
       plainText,
@@ -211,11 +216,14 @@ export async function findTurnByRequestId(ownerFilter, conversationId, requestId
 
 export async function updateMessageStreamingContent(
   messageId,
-  { text, status, metadata = null }
+  { text, content = null, status, metadata = null }
 ) {
   await connectToDatabase();
   const update = {};
-  if (typeof text === "string") {
+  if (Array.isArray(content) && content.length > 0) {
+    update.content = content;
+    update.plainText = extractTextFromBlocks(content).trim();
+  } else if (typeof text === "string") {
     update.content = [{ type: "text", text }];
     update.plainText = text.trim();
   }
@@ -235,6 +243,8 @@ export async function updateMessageStreamingContent(
       update["metadata.finishReason"] = metadata.finishReason;
     if (metadata.toolsUsed !== undefined)
       update["metadata.toolsUsed"] = metadata.toolsUsed;
+    if (metadata.searchQueries !== undefined)
+      update["metadata.searchQueries"] = metadata.searchQueries;
   }
 
   return Message.findByIdAndUpdate(
@@ -359,12 +369,18 @@ export async function editUserMessageAndTruncate(
   const ownerFilter = userOwnerFilter(toObjectId(userId, "userId"));
 
   try {
-    return await editUserMessageAndTruncateByOwner(
+    const edited = await editUserMessageAndTruncateByOwner(
       ownerFilter,
       conversationId,
       messageId,
       newText
     );
+    await invalidateConversationDerivedContext({
+      userId,
+      conversationId,
+      fromSequence: edited.sequence,
+    }).catch(() => {});
+    return edited;
   } catch (error) {
     await releaseConversationLock(userId, conversationId, lockRequestId);
     throw error;
@@ -463,11 +479,17 @@ export async function prepareRegenerateTurn(
   const ownerFilter = userOwnerFilter(toObjectId(userId, "userId"));
 
   try {
-    return await prepareRegenerateTurnByOwner(
+    const preceding = await prepareRegenerateTurnByOwner(
       ownerFilter,
       conversationId,
       assistantMessageId
     );
+    await invalidateConversationDerivedContext({
+      userId,
+      conversationId,
+      fromSequence: preceding.sequence + 1,
+    }).catch(() => {});
+    return preceding;
   } catch (error) {
     await releaseConversationLock(userId, conversationId, lockRequestId);
     throw error;

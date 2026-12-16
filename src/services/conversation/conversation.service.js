@@ -2,6 +2,7 @@ import "server-only";
 import { connectToDatabase, runInOptionalTransaction, toObjectId } from "@/lib/mongodb";
 import Conversation, { toPublicConversation } from "@/models/Conversation";
 import Message from "@/models/Message";
+import { deleteConversationDerivedContext } from "@/services/context/contextInvalidation.service";
 import { AppError, ERROR_CODES } from "@/utils/errorHandler";
 
 const DEFAULT_LOCK_TTL_MS = 90 * 1000;
@@ -23,20 +24,49 @@ export function deriveConversationTitle(text) {
   return cleaned.length > 60 ? `${cleaned.slice(0, 60)}...` : cleaned;
 }
 
-export async function createConversation(userId, { title = "New Chat" } = {}) {
+export async function createConversation(
+  userId,
+  { title = "New Chat", isTemporary = false, temporaryTtlHours = 24 } = {}
+) {
   await connectToDatabase();
   const userObjectId = toObjectId(userId, "userId");
+  const now = new Date();
+  const temporaryExpiresAt = isTemporary
+    ? new Date(now.getTime() + Math.max(1, Number(temporaryTtlHours) || 24) * 3600000)
+    : null;
 
   const conversation = await Conversation.create({
     ownerType: "user",
     userId: userObjectId,
     guestSessionId: null,
     guestExpiresAt: null,
+    isTemporary: Boolean(isTemporary),
+    temporaryExpiresAt,
     title: deriveConversationTitle(title),
-    lastMessageAt: new Date(),
+    lastMessageAt: now,
   });
 
   return toPublicConversation(conversation);
+}
+
+export async function cleanupExpiredTemporaryChats() {
+  await connectToDatabase();
+  const now = new Date();
+  const expiredConvs = await Conversation.find({
+    isTemporary: true,
+    temporaryExpiresAt: { $lte: now },
+  })
+    .select("_id")
+    .lean();
+
+  if (expiredConvs.length === 0) {
+    return { deletedConversations: 0 };
+  }
+
+  const convIds = expiredConvs.map((c) => c._id);
+  await Message.deleteMany({ conversationId: { $in: convIds }, isTemporary: true });
+  const res = await Conversation.deleteMany({ _id: { $in: convIds }, isTemporary: true });
+  return { deletedConversations: res.deletedCount || 0 };
 }
 
 export async function getOwnedConversationDoc(userId, conversationId) {
@@ -73,6 +103,7 @@ export async function listConversations(
   const ownerFilter = userOwnerFilter(userObjectId);
   const query = {
     userId: userObjectId,
+    isTemporary: { $ne: true },
     $and: [{ $or: ownerFilter.$or }],
   };
 
@@ -267,6 +298,11 @@ export async function deleteConversation(userId, conversationId) {
         });
       }
     });
+    await deleteConversationDerivedContext({ userId, conversationId }).catch(() => {});
+    const { deleteConversationAttachments } = await import(
+      "@/services/attachments/attachment.service"
+    );
+    await deleteConversationAttachments(userId, conversationId).catch(() => {});
   } catch (error) {
     await releaseConversationLock(userId, conversationId, lockRequestId);
     throw error;

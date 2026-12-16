@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { errorJsonResponse } from "@/lib/apiResponse";
 import { requireAuth } from "@/lib/auth";
+import { getFeedbackMapForMessages } from "@/services/feedback/feedback.service";
 import { listMessages } from "@/services/message/message.service";
 import {
   listMessagesQuerySchema,
@@ -21,7 +22,24 @@ export async function GET(request, context) {
     });
 
     const result = await listMessages(userId, id, query);
-    return NextResponse.json(result, { status: 200 });
+    const assistantIds = (result.messages || [])
+      .filter((m) => m.role === "assistant")
+      .map((m) => m.id);
+    const feedbackMap = await getFeedbackMapForMessages(userId, assistantIds).catch(
+      () => new Map()
+    );
+    const messagesWithFeedback = (result.messages || []).map((m) => ({
+      ...m,
+      feedback: feedbackMap.get(m.id) || null,
+    }));
+
+    return NextResponse.json(
+      {
+        ...result,
+        messages: messagesWithFeedback,
+      },
+      { status: 200 }
+    );
   } catch (error) {
     return errorJsonResponse(error);
   }

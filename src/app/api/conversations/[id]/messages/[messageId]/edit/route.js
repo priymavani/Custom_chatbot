@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getAiConfig } from "@/config/ai.config";
 import { getGuestConfig } from "@/config/app.config";
+import { getSearchConfig } from "@/config/search.config";
 import { errorJsonResponse, getClientIp, readJsonBody } from "@/lib/apiResponse";
 import {
   assertSameOrigin,
@@ -8,7 +9,10 @@ import {
   getGuestTokenFromCookies,
 } from "@/lib/auth";
 import { createSseResponse } from "@/lib/sseResponse";
-import { startLockedAssistantStream } from "@/services/ai/orchestrator";
+import {
+  assertSearchModePermitted,
+  startLockedAssistantStream,
+} from "@/services/ai/orchestrator";
 import {
   getOwnedConversationDoc,
   releaseConversationLock,
@@ -98,6 +102,7 @@ export async function POST(request, context) {
           },
           requestId,
           lockRequestId,
+          searchMode: input.searchMode,
           isNewConversation: false,
           signal: abortController.signal,
           config,
@@ -167,6 +172,18 @@ export async function POST(request, context) {
       maxBytes: config.requestLimits.maxRequestBytes,
     });
     const input = parseValidation(editMessageBodySchema, rawBody);
+    const searchConfig = getSearchConfig();
+    try {
+      assertSearchModePermitted({
+        ownerType: "guest",
+        searchMode: input.searchMode,
+        searchConfig,
+      });
+    } catch (searchError) {
+      return errorJsonResponse(searchError, {
+        extra: { requiresAuthentication: true },
+      });
+    }
     const newText = extractTextFromBlocks(input.content).trim();
     if (newText.length > guestConfig.maxMessageLength) {
       throw new AppError(
@@ -211,11 +228,13 @@ export async function POST(request, context) {
         },
         requestId,
         lockRequestId,
+        searchMode: input.searchMode,
         isNewConversation: false,
         onPreProviderError: () =>
           releaseGuestReservation(guestSession._id, guestConfig),
         signal: abortController.signal,
         config,
+        searchConfig,
       });
 
       return createSseResponse(orchestration, request, abortController, onRequestAbort);
