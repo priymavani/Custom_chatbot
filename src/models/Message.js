@@ -12,6 +12,22 @@ const contentBlockSchema = new mongoose.Schema(
     text: {
       type: String,
     },
+    images: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: undefined,
+    },
+    sources: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: undefined,
+    },
+    attachments: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: undefined,
+    },
+    document_sources: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: undefined,
+    },
     data: {
       type: mongoose.Schema.Types.Mixed,
     },
@@ -43,6 +59,14 @@ const messageSchema = new mongoose.Schema(
       default: null,
     },
     guestExpiresAt: {
+      type: Date,
+      default: null,
+    },
+    isTemporary: {
+      type: Boolean,
+      default: false,
+    },
+    temporaryExpiresAt: {
       type: Date,
       default: null,
     },
@@ -92,6 +116,7 @@ const messageSchema = new mongoose.Schema(
       totalTokens: { type: Number, default: null },
       finishReason: { type: String, default: null },
       toolsUsed: { type: [String], default: [] },
+      searchQueries: { type: [String], default: [] },
     },
   },
   {
@@ -130,6 +155,13 @@ messageSchema.index(
   }
 );
 messageSchema.index({ ownerType: 1, guestExpiresAt: 1 });
+messageSchema.index(
+  { temporaryExpiresAt: 1 },
+  {
+    expireAfterSeconds: 0,
+    partialFilterExpression: { isTemporary: true },
+  }
+);
 messageSchema.index({ plainText: "text" });
 
 export function toPublicMessage(doc) {
@@ -145,6 +177,8 @@ export function toPublicMessage(doc) {
       ? obj.content.map((b) => ({
           type: b.type,
           ...(typeof b.text === "string" ? { text: b.text } : {}),
+          ...(Array.isArray(b.images) ? { images: b.images } : {}),
+          ...(Array.isArray(b.sources) ? { sources: b.sources } : {}),
           ...(b.data !== undefined ? { data: b.data } : {}),
         }))
       : [],
@@ -167,6 +201,7 @@ export function toPublicMessage(doc) {
           : null,
       finishReason: meta.finishReason || null,
       toolsUsed: Array.isArray(meta.toolsUsed) ? meta.toolsUsed : [],
+      searchQueries: Array.isArray(meta.searchQueries) ? meta.searchQueries : [],
     },
   };
 }

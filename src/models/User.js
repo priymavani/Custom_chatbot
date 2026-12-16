@@ -34,6 +34,22 @@ const userSchema = new mongoose.Schema(
       default: null,
       maxlength: 500,
     },
+    role: {
+      type: String,
+      enum: ["user", "admin"],
+      default: "user",
+      required: true,
+    },
+    accountStatus: {
+      type: String,
+      enum: ["active", "suspended"],
+      default: "active",
+      required: true,
+    },
+    limitsOverride: {
+      dailyAiRequestLimit: { type: Number, default: null, min: 1 },
+      dailySearchLimit: { type: Number, default: null, min: 0 },
+    },
     preferences: {
       theme: {
         type: String,
@@ -45,6 +61,33 @@ const userSchema = new mongoose.Schema(
         trim: true,
         maxlength: 32,
         default: "en",
+      },
+      memoryEnabled: {
+        type: Boolean,
+        default: true,
+      },
+      automaticMemoryEnabled: {
+        type: Boolean,
+        default: true,
+      },
+      crossChatHistoryEnabled: {
+        type: Boolean,
+        default: false,
+      },
+      customInstructions: {
+        type: String,
+        trim: true,
+        maxlength: 1500,
+        default: "",
+      },
+      responseStyle: {
+        type: String,
+        enum: ["balanced", "concise", "detailed", "technical"],
+        default: "balanced",
+      },
+      applyCustomInstructionsInTemp: {
+        type: Boolean,
+        default: false,
       },
     },
     lastLoginAt: {
@@ -66,9 +109,19 @@ export function toPublicUser(user) {
     name: obj.name,
     email: obj.email,
     avatarUrl: obj.avatarUrl || null,
+    role: obj.role === "admin" ? "admin" : "user",
+    accountStatus: obj.accountStatus === "suspended" ? "suspended" : "active",
     preferences: {
       theme: obj.preferences?.theme || "system",
       preferredLanguage: obj.preferences?.preferredLanguage || "en",
+      memoryEnabled: obj.preferences?.memoryEnabled !== false,
+      automaticMemoryEnabled: obj.preferences?.automaticMemoryEnabled !== false,
+      crossChatHistoryEnabled: Boolean(obj.preferences?.crossChatHistoryEnabled),
+      customInstructions: obj.preferences?.customInstructions || "",
+      responseStyle: obj.preferences?.responseStyle || "balanced",
+      applyCustomInstructionsInTemp: Boolean(
+        obj.preferences?.applyCustomInstructionsInTemp
+      ),
     },
     lastLoginAt: obj.lastLoginAt ? new Date(obj.lastLoginAt).toISOString() : null,
     createdAt: obj.createdAt ? new Date(obj.createdAt).toISOString() : null,

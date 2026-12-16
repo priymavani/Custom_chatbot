@@ -48,6 +48,14 @@ const conversationSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    isTemporary: {
+      type: Boolean,
+      default: false,
+    },
+    temporaryExpiresAt: {
+      type: Date,
+      default: null,
+    },
     messageCount: {
       type: Number,
       default: 0,
@@ -57,6 +65,16 @@ const conversationSchema = new mongoose.Schema(
       type: Number,
       default: 1,
       min: 1,
+    },
+    contextRevision: {
+      type: Number,
+      default: 1,
+      min: 1,
+    },
+    summaryVersion: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
     activeLock: {
       type: activeLockSchema,
@@ -90,6 +108,14 @@ conversationSchema.index({ userId: 1, isArchived: 1, isPinned: -1, lastMessageAt
 conversationSchema.index({ ownerType: 1, userId: 1, isArchived: 1, isPinned: -1, lastMessageAt: -1 });
 conversationSchema.index({ ownerType: 1, guestSessionId: 1 });
 conversationSchema.index({ ownerType: 1, guestExpiresAt: 1 });
+conversationSchema.index(
+  { temporaryExpiresAt: 1 },
+  {
+    expireAfterSeconds: 0,
+    partialFilterExpression: { isTemporary: true },
+  }
+);
+conversationSchema.index({ userId: 1, isTemporary: 1, isArchived: 1, lastMessageAt: -1 });
 conversationSchema.index({ userId: 1, title: "text" });
 
 export function toPublicConversation(doc) {
@@ -101,6 +127,7 @@ export function toPublicConversation(doc) {
     title: obj.title,
     isPinned: Boolean(obj.isPinned),
     isArchived: Boolean(obj.isArchived),
+    isTemporary: Boolean(obj.isTemporary),
     messageCount: obj.messageCount ?? 0,
     lastMessageAt: obj.lastMessageAt
       ? new Date(obj.lastMessageAt).toISOString()
