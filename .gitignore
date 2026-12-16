@@ -24,7 +24,12 @@ yarn-error.log*
 # Testing
 coverage/
 
+# Local ML Model Cache
+.cache/
+
 # OS / Editor
 .DS_Store
 Thumbs.db
 *.pem
+
+docs
