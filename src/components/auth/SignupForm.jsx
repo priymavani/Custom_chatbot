@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 
 export function SignupForm({
   embedded = false,
-  subtitle = "Save and access your conversations across devices",
+  subtitle = "Create a NovaChat account to save conversations across devices",
   onSuccess = null,
   onSwitchToLogin = null,
   extraContent = null,

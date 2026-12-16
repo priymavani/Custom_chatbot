@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 
 export function LoginForm({
   embedded = false,
-  subtitle = "Sign in to access your saved conversations",
+  subtitle = "Sign in to NovaChat to access your saved conversations",
   onSuccess = null,
   onSwitchToSignup = null,
   extraContent = null,

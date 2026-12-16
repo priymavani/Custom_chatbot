@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Archive,
   Bot,
+  EyeOff,
   LogIn,
   MessageSquare,
   Moon,
@@ -85,6 +86,8 @@ export function Sidebar({
   onCloseMobile,
   onToggleDesktop,
   onNewChat,
+  onStartTemporaryChat = null,
+  isTemporaryMode = false,
   onSelectConversation,
   onRenameConversation,
   onTogglePinConversation,
@@ -192,7 +195,28 @@ export function Sidebar({
         </div>
 
         <div className="space-y-1.5 p-3">
-          <NewChatButton onClick={handleNewChat} />
+          <div className="flex items-center gap-1.5">
+            <div className="min-w-0 flex-1">
+              <NewChatButton onClick={handleNewChat} />
+            </div>
+            {isAuthenticated && typeof onStartTemporaryChat === "function" && (
+              <Button
+                type="button"
+                variant={isTemporaryMode ? "secondary" : "outline"}
+                size="icon"
+                onClick={() => {
+                  onStartTemporaryChat();
+                  onCloseMobile?.();
+                }}
+                aria-label="Temporary chat"
+                aria-pressed={isTemporaryMode}
+                title="Temporary chat (no saved memory or history)"
+                className="h-9 w-9 shrink-0 border-border"
+              >
+                <EyeOff className="h-4 w-4" />
+              </Button>
+            )}
+          </div>
 
           {isAuthenticated && (
             <div className="grid grid-cols-2 gap-1.5">
@@ -265,7 +289,7 @@ export function Sidebar({
                     {guestUsage.remainingRequests} of {guestUsage.maxRequests} free messages left
                   </div>
                   <p className="mt-1 leading-relaxed">
-                    Log in or create an account to save your chat history across devices.
+                    Log in or create a NovaChat account to save your chat history across devices.
                   </p>
                 </div>
               )}

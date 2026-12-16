@@ -3,7 +3,8 @@ import { ThemeProvider } from "@/components/common/ThemeProvider";
 
 export const metadata = {
   title: "NovaChat — AI Assistant",
-  description: "Full-stack modular AI chatbot powered by Next.js and Groq.",
+  description:
+    "NovaChat is an intelligent AI assistant developed by Priy Mavani to help you learn, create, and solve problems.",
 };
 
 export default function RootLayout({ children }) {

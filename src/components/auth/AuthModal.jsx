@@ -105,13 +105,17 @@ export function AuthModal({
 
   const loginSubtitle =
     reason === "GUEST_LIMIT_REACHED"
-      ? "Log in to continue your conversation."
-      : "Sign in to save and access your conversations.";
+      ? "Log in to NovaChat to continue your conversation."
+      : reason === "SEARCH_NOT_ALLOWED"
+        ? "Log in to NovaChat to use live web search and image search."
+        : "Sign in to NovaChat to save and access your conversations.";
 
   const signupSubtitle =
     reason === "GUEST_LIMIT_REACHED"
-      ? "Create a free account to keep chatting."
-      : "Save and access your conversations across devices.";
+      ? "Create a free NovaChat account to keep chatting."
+      : reason === "SEARCH_NOT_ALLOWED"
+        ? "Create a free NovaChat account to unlock live web search and image search."
+        : "Save and access your NovaChat conversations across devices.";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

@@ -1,6 +1,7 @@
 "use client";
 
 import { Bot, Code2, Compass, FileText, Lightbulb } from "lucide-react";
+import { ASSISTANT_IDENTITY } from "@/config/identity.config";
 
 const SUGGESTED_PROMPTS = [
   {
@@ -33,11 +34,11 @@ export function EmptyState({ onSelectPrompt, disabled = false }) {
       </div>
 
       <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
-        How can I help you today?
+        Welcome to {ASSISTANT_IDENTITY.name}
       </h1>
       <p className="mt-2 max-w-md text-sm text-muted-foreground">
-        Ask a question, draft content, or write code. Your conversation stays active
-        for this browser session.
+        I&apos;m {ASSISTANT_IDENTITY.name}, an intelligent AI assistant designed to help
+        you learn, create, and solve problems.
       </p>
 
       <div className="mt-7 grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
